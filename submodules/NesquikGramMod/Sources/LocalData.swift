@@ -87,12 +87,59 @@ public enum NGNumber {
     }
 }
 
+// Wallet components display nanograms. Larger values can still be displayed as
+// an exact string, but never wrap them to a misleading fiat equivalent.
+public struct NGGramAmount: Equatable {
+    public let micro: Int64
+    public var nano: Int64? {
+        let product = micro.multipliedReportingOverflow(by: 1000)
+        return product.overflow ? nil : product.partialValue
+    }
+    public init(_ value: Int64) { micro = value }
+    public func display(_ separator: String) -> String {
+        NGNumber.amount(micro).replacingOccurrences(of: ",", with: separator)
+    }
+}
+
+public struct NGAmountInput {
+    public private(set) var raw = ""
+    public var value: Int64 { NGNumber.parse(raw, fraction: true) ?? 0 }
+    public var text: String {
+        let parts = raw.split(separator: ".", omittingEmptySubsequences: false)
+        let whole = NGNumber.grouped(value / NGNumber.unit)
+        return parts.count < 2 ? whole : whole + "," + String(parts[1])
+    }
+    public init() {}
+
+    @discardableResult
+    public mutating func insert(_ digit: String) -> Bool {
+        let next: String
+        if [".", ","].contains(digit) {
+            guard !raw.contains(".") else { return false }
+            next = (raw.isEmpty ? "0" : raw) + "."
+        } else {
+            guard digit.utf8.count == 1, let byte = digit.utf8.first, (48 ... 57).contains(byte) else { return false }
+            next = (raw == "0" ? "" : raw) + digit
+        }
+        guard NGNumber.parse(next, fraction: true) != nil else { return false }
+        raw = next
+        return true
+    }
+    @discardableResult
+    public mutating func backspace() -> Bool {
+        guard !raw.isEmpty else { return false }
+        raw.removeLast()
+        return true
+    }
+}
+
 public struct NGReceipt: Codable, Equatable {
     public let id: UUID
     public let timestamp: Date
     public let peer: Int64
     public let micro: Int64
     public let remaining: Int64
+    public var recipient: String? = nil
 }
 
 // A gift is a display snapshot of the catalogue's Codable StarGift plus local flags.
@@ -150,9 +197,18 @@ public struct NGValues: Codable, Equatable {
         return true
     }
 
-    public mutating func preview(peer: Int64, micro: Int64, now: Date = Date()) -> NGReceipt? {
+    @discardableResult
+    public mutating func addGram(_ micro: Int64) -> Bool {
+        guard let gram, micro > 0 else { return false }
+        let sum = gram.addingReportingOverflow(micro)
+        guard !sum.overflow else { return false }
+        self.gram = sum.partialValue
+        return true
+    }
+
+    public mutating func preview(peer: Int64, micro: Int64, now: Date = Date(), recipient: String? = nil) -> NGReceipt? {
         guard let gram, micro > 0, micro <= gram else { return nil }
-        let item = NGReceipt(id: UUID(), timestamp: now, peer: peer, micro: micro, remaining: gram - micro)
+        let item = NGReceipt(id: UUID(), timestamp: now, peer: peer, micro: micro, remaining: gram - micro, recipient: recipient.map { String($0.prefix(80)) })
         self.gram = item.remaining
         receipts.insert(item, at: 0)
         if receipts.count > 100 { receipts = Array(receipts.prefix(100)) }

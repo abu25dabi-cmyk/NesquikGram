@@ -42,6 +42,7 @@ private final class WalletCardTransformView: WalletCardContentView {
 public final class WalletCardComponent: Component {
     public let theme: PresentationTheme
     public let balance: Int64?
+    public let localAmountText: String?
     public let fiatCurrency: WalletContext.FiatCurrency
     public let fiatRate: WalletContext.FiatRate?
     public let dateTimeFormat: PresentationDateTimeFormat
@@ -56,6 +57,7 @@ public final class WalletCardComponent: Component {
     public init(
         theme: PresentationTheme = defaultDarkPresentationTheme,
         balance: Int64?,
+        localAmountText: String? = nil,
         fiatCurrency: WalletContext.FiatCurrency,
         fiatRate: WalletContext.FiatRate?,
         dateTimeFormat: PresentationDateTimeFormat,
@@ -68,6 +70,7 @@ public final class WalletCardComponent: Component {
     ) {
         self.theme = theme
         self.balance = balance
+        self.localAmountText = localAmountText
         self.fiatCurrency = fiatCurrency
         self.fiatRate = fiatRate
         self.dateTimeFormat = dateTimeFormat
@@ -83,7 +86,7 @@ public final class WalletCardComponent: Component {
         if lhs.theme !== rhs.theme {
             return false
         }
-        if lhs.balance != rhs.balance {
+        if lhs.balance != rhs.balance || lhs.localAmountText != rhs.localAmountText {
             return false
         }
         if lhs.fiatCurrency != rhs.fiatCurrency || lhs.fiatRate != rhs.fiatRate {
@@ -142,14 +145,18 @@ public final class WalletCardComponent: Component {
                     self.summaryAccessibilityElement = element
                 }
                 var balanceText = "0"
-                if let balance = component.balance {
+                if let localAmountText = component.localAmountText {
+                    balanceText = localAmountText
+                } else if let balance = component.balance {
                     balanceText = formatTonAmountText(balance, dateTimeFormat: component.dateTimeFormat, maxDecimalPositions: 2)
                 }
                 var value = "\(balanceText) GRAM"
                 if let balance = component.balance, let fiatRate = component.fiatRate {
                     value += ", " + formatTonFiatValue(balance, divide: true, rate: fiatRate.unitsPerGram, currencySymbol: component.fiatCurrency.symbol, maxDecimalPositions: balance == 0 ? 0 : 2, dateTimeFormat: component.dateTimeFormat)
                 }
-                if !component.address.isEmpty {
+                if component.localAmountText != nil {
+                    value += ", локальный баланс"
+                } else if !component.address.isEmpty {
                     value += ", " + component.address
                 }
                 element.accessibilityLabel = component.name
@@ -914,7 +921,9 @@ public final class WalletCardComponent: Component {
             self.backgroundView.update(cardSize: size, cornerRadius: cornerRadius)
 
             let formattedBalance: String
-            if let balance = component.balance {
+            if let localAmountText = component.localAmountText {
+                formattedBalance = localAmountText
+            } else if let balance = component.balance {
                 formattedBalance = formatTonAmountText(
                     balance,
                     dateTimeFormat: component.dateTimeFormat,
@@ -926,7 +935,7 @@ public final class WalletCardComponent: Component {
 
             let integralText: String
             let fractionalText: String
-            if component.balance == nil || component.balance == 0 {
+            if component.localAmountText == nil && (component.balance == nil || component.balance == 0) {
                 integralText = formattedBalance
                 fractionalText = ""
             } else if let decimalRange = formattedBalance.range(of: component.dateTimeFormat.decimalSeparator) {
@@ -1278,7 +1287,7 @@ public final class WalletCardComponent: Component {
                 )
             }
 
-            let addressText = formattedWalletAddress(component.address)
+            let addressText = component.localAmountText == nil ? formattedWalletAddress(component.address) : "Локальный баланс"
 
             let _ = self.addressOutline.update(
                 transition: transition,

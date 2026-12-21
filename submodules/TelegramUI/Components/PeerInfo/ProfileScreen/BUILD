@@ -55,6 +55,7 @@ swift_library(
         ":ProfileScreenBundle",
     ],
     deps = [
+        "//submodules/NesquikGramMod:Money",
         "//submodules/NesquikGramMod",
         "//submodules/AccountContext",
         "//submodules/AccountUtils",

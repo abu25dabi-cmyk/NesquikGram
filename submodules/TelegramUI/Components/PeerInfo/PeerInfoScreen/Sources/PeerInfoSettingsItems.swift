@@ -156,7 +156,7 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
             interaction.openSettings(.profile)
         }))
         
-        if WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isAvailable {
+        if WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isAvailable || NGStore.shared.read(context.account.id.int64).gram != nil {
             let balanceText: NSAttributedString
             if let local = NGStore.shared.read(context.account.id.int64).gram {
                 let display = NGNumber.amount(local).replacingOccurrences(of: ",", with: presentationData.dateTimeFormat.decimalSeparator)

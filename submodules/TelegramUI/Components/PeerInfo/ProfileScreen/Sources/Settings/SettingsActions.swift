@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import NesquikGramMoney
 import Display
 import SwiftSignalKit
 import TelegramCore
@@ -317,6 +318,7 @@ extension SettingsScreen {
                 self.trimPush(context.sharedContext.makeStarsTransactionsScreen(context: context, starsContext: tonContext))
             }
         case .wallet:
+            if NGMoney.fallbackIfNeeded(context: context, from: self.view) { return }
             guard WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isAvailable else {
                 // `wallet_available` can be stale: the server is asked once before saying so (e777572b6c).
                 if self.isRefreshingWalletAvailability {

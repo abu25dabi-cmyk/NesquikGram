@@ -10,6 +10,7 @@ swift_library(
         "-warnings-as-errors",
     ],
     deps = [
+        "//submodules/NesquikGramMod:Money",
         "//submodules/NesquikGramMod:Gifts",
         "//submodules/NesquikGramMod",
         "//submodules/UrlWhitelist",

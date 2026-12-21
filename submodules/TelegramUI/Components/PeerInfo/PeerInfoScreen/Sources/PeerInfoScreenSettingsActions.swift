@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import NesquikGramMoney
 import Display
 import AccountContext
 import SwiftSignalKit
@@ -308,6 +309,7 @@ extension PeerInfoScreenNode {
                 push(self.context.sharedContext.makeStarsTransactionsScreen(context: self.context, starsContext: tonContext))
             }
         case .wallet:
+            if NGMoney.fallbackIfNeeded(context: self.context, from: self.view) { return }
             guard WalletConfiguration.with(appConfiguration: self.context.currentAppConfiguration.with { $0 }).isAvailable else {
                 // `wallet_available` can be stale (the `updateConfig` that turns it on is not replayed to an app that
                 // was offline, and the periodic refresh is hourly), so the server is asked once before saying so.

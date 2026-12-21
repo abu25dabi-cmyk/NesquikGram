@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import NesquikGramMod
 import NesquikGramGifts
+import NesquikGramMoney
 import AsyncDisplayKit
 import Display
 import TelegramCore
@@ -115,6 +116,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         let controller = NGSettingsController(account: context.account.id.int64, realStars: context.starsContext?.currentState?.balance.value ?? 0, openGifts: { owner in
             NGGiftLibrary.open(context: context, from: owner)
         })
+        controller.openMoney = { owner in NGMoney.open(context: context, from: owner) }
         NGPresentation.show(controller, from: self.view)
     }
 

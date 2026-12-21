@@ -51,10 +51,27 @@ if [[ ! -f "$home/Documents/ready" ]]; then
     xcrun simctl spawn "$id" log show --last 1m --predicate 'process == "NGVisual"' | tail -60
     exit 1
 fi
-sleep 2
-xcrun simctl io "$id" screenshot "$out/Menu.png"
+wait_for_scene() {
+    for i in {1..50}; do
+        if [[ -f "$home/Documents/$1" ]]; then return 0; fi
+        sleep 1
+    done
+    echo "Missing signal $1"
+    exit 1
+}
 sleep 3
+xcrun simctl io "$id" screenshot "$out/Menu.png"
+touch "$home/Documents/scroll"
+wait_for_scene scrolled
+sleep 1
 xcrun simctl io "$id" screenshot "$out/Weather.png"
+for mode in 0 1 2 3; do
+    touch "$home/Documents/show-$mode"
+    wait_for_scene "preview-$mode"
+    sleep 3
+    xcrun simctl io "$id" screenshot "$out/Mode-$mode.png"
+done
+touch "$home/Documents/show-4"
 for i in {1..25}; do
     if [[ -f "$home/Documents/complete" ]]; then break; fi
     sleep 1

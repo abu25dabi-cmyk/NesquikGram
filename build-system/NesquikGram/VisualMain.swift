@@ -24,6 +24,16 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
         try? Data(name.utf8).write(to: URL(fileURLWithPath: NSHomeDirectory() + "/Documents/" + name), options: .atomic)
     }
 
+    private func waitForHost(_ name: String, perform: @escaping () -> Void) {
+        if FileManager.default.fileExists(atPath: NSHomeDirectory() + "/Documents/" + name) {
+            perform()
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                self.waitForHost(name, perform: perform)
+            }
+        }
+    }
+
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
@@ -50,20 +60,27 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
             let table = controller.tableView!
             precondition(table.numberOfSections == 4 && !table.visibleCells.isEmpty)
             self.signal("ready")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+            self.waitForHost("scroll") {
                 let last = IndexPath(row: table.numberOfRows(inSection: 3) - 1, section: 3)
                 table.scrollToRow(at: last, at: .bottom, animated: true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.signal("scrolled") }
             }
-            for (index, mode) in [NGWeather.snow, .rain, .storm, .autumn, .off].enumerated() {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 7.5 + 2.5 * Double(index)) {
+            func preview(_ index: Int) {
+                let modes = [NGWeather.snow, .rain, .storm, .autumn, .off]
+                let mode = modes[index]
+                self.waitForHost("show-\(index)") {
                     store.update(self.account) { $0.appearance.weather = mode }
                     table.reloadData()
                     if mode == .off {
                         precondition(self.updates == 6)
                         self.signal("complete")
+                    } else {
+                        self.signal("preview-\(index)")
+                        preview(index + 1)
                     }
                 }
             }
+            preview(0)
         }
     }
 }

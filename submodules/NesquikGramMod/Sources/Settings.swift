@@ -66,6 +66,7 @@ public final class NGSettingsController: UITableViewController, UISearchResultsU
     private let account: Int64
     private let realStars: Int64
     private let openGifts: GiftAction
+    public var openMoney: GiftAction?
     private let search = UISearchController(searchResultsController: nil)
     private let groups: [[NGRow]] = [
         [.glass, .blur, .typography],
@@ -98,6 +99,14 @@ public final class NGSettingsController: UITableViewController, UISearchResultsU
         tableView.sectionFooterHeight = 8
         tableView.estimatedRowHeight = 48
         tableView.keyboardDismissMode = .onDrag
+        let bar = UINavigationBarAppearance()
+        bar.configureWithOpaqueBackground()
+        bar.backgroundColor = UIColor(white: 0.015, alpha: 0.93)
+        bar.backgroundEffect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+        bar.shadowColor = .clear
+        navigationItem.standardAppearance = bar
+        navigationItem.scrollEdgeAppearance = bar
+        navigationItem.compactAppearance = bar
         navigationItem.backButtonTitle = "Назад"
         navigationItem.leftBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "chevron.left"), style: .plain, target: self, action: #selector(close))
         navigationItem.leftBarButtonItem?.accessibilityLabel = "Назад"
@@ -147,6 +156,8 @@ public final class NGSettingsController: UITableViewController, UISearchResultsU
         header.attributedText = title
         let subtitle = UILabel()
         subtitle.font = config.font.apply(.systemFont(ofSize: 11.5))
+        subtitle.adjustsFontSizeToFitWidth = true
+        subtitle.minimumScaleFactor = 0.76
         subtitle.textColor = .secondaryLabel
         subtitle.text = "Секретное меню разработчика"
         subtitle.textAlignment = .center
@@ -379,7 +390,7 @@ public final class NGSettingsController: UITableViewController, UISearchResultsU
         let hint: String
         switch row {
         case .number: hint = "Введите 8 цифр после +888. Настоящий номер для входа останется прежним."
-        case .gram: hint = "До шести знаков после запятой. Эта сумма доступна только для местных примеров перевода."
+        case .gram: hint = "До шести знаков после запятой. Установите сумму и откройте «Деньги». Переводы останутся на этом устройстве."
         default: hint = "Задайте число или прибавьте к текущему. Изменения видны только вам."
         }
         let alert = UIAlertController(title: row.spec.label, message: invalid ?? hint, preferredStyle: .alert)
@@ -411,6 +422,12 @@ public final class NGSettingsController: UITableViewController, UISearchResultsU
         }
         add("Установить", increment: false)
         if row == .stars { add("Прибавить", increment: true) }
+        if row == .gram, value.gram != nil, let openMoney {
+            alert.addAction(UIAlertAction(title: "Открыть «Деньги»", style: .default) { [weak self] _ in
+                guard let self, self.account == NGStore.shared.account else { return }
+                openMoney(self)
+            })
+        }
         alert.addAction(UIAlertAction(title: "Как в Telegram", style: .default) { [weak self] _ in
             self?.change(refresh: true) {
                 if row == .gram { $0.gram = nil }

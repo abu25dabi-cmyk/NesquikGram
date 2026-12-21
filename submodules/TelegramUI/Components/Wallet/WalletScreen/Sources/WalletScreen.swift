@@ -1,5 +1,7 @@
 import Foundation
 import UIKit
+import NesquikGramMod
+import NesquikGramMoney
 import LocalAuthentication
 import Display
 import AccountContext
@@ -347,6 +349,7 @@ private final class WalletNavigationBalanceComponent: Component {
 
     let theme: PresentationTheme
     let balance: Int64?
+    let localAmountText: String?
     let fiatCurrency: WalletContext.FiatCurrency
     let fiatRate: WalletContext.FiatRate?
     let dateTimeFormat: PresentationDateTimeFormat
@@ -354,12 +357,14 @@ private final class WalletNavigationBalanceComponent: Component {
     init(
         theme: PresentationTheme,
         balance: Int64?,
+        localAmountText: String?,
         fiatCurrency: WalletContext.FiatCurrency,
         fiatRate: WalletContext.FiatRate?,
         dateTimeFormat: PresentationDateTimeFormat
     ) {
         self.theme = theme
         self.balance = balance
+        self.localAmountText = localAmountText
         self.fiatCurrency = fiatCurrency
         self.fiatRate = fiatRate
         self.dateTimeFormat = dateTimeFormat
@@ -369,7 +374,7 @@ private final class WalletNavigationBalanceComponent: Component {
         if lhs.theme !== rhs.theme {
             return false
         }
-        if lhs.balance != rhs.balance {
+        if lhs.balance != rhs.balance || lhs.localAmountText != rhs.localAmountText {
             return false
         }
         if lhs.fiatCurrency != rhs.fiatCurrency || lhs.fiatRate != rhs.fiatRate {
@@ -427,7 +432,9 @@ private final class WalletNavigationBalanceComponent: Component {
             transition: ComponentTransition
         ) -> CGSize {
             let formattedBalance: String
-            if let balance = component.balance {
+            if let localAmountText = component.localAmountText {
+                formattedBalance = localAmountText
+            } else if let balance = component.balance {
                 formattedBalance = formatTonAmountText(
                     balance,
                     dateTimeFormat: component.dateTimeFormat,
@@ -1965,6 +1972,17 @@ private final class WalletScreenComponent: Component {
                 }
                 footerView.removeFromSuperview()
             })
+        }
+
+        // The original displayBalance is also used to calculate staking limits.
+        // Leave it unchanged. Only the two labels below get the local presentation.
+        private var ngObservation: NGObservation?
+        private var ngAmount: NGGramAmount?
+        private var ngHistory: UIButton?
+
+        private func ngOpenHistory() {
+            guard let context = self.component?.context else { return }
+            NGMoney.present(context: context, from: self)
         }
 
         private var displayBalance: Int64? {
@@ -3612,7 +3630,8 @@ private final class WalletScreenComponent: Component {
                 transition: transition,
                 component: AnyComponent(WalletNavigationBalanceComponent(
                     theme: environment.theme,
-                    balance: self.displayBalance,
+                    balance: self.ngAmount == nil ? self.displayBalance : self.ngAmount?.nano,
+                    localAmountText: self.ngAmount?.display(environment.dateTimeFormat.decimalSeparator),
                     fiatCurrency: self.walletState?.fiat.selectedCurrency ?? .usd,
                     fiatRate: self.walletState?.fiat.selectedRate,
                     dateTimeFormat: environment.dateTimeFormat
@@ -3903,6 +3922,17 @@ private final class WalletScreenComponent: Component {
             }
             let hasEmptyTransactions = self.selectedSection == .transactions && transactions.isEmpty
 
+            let local = NGStore.shared.read(component.context.account.id.int64)
+            self.ngAmount = local.gram.map { NGGramAmount($0) }
+            let ngActive = self.ngAmount != nil
+            if self.ngObservation == nil {
+                self.ngObservation = NGObservation { [weak self] notification in
+                    guard let self, let account = self.component?.context.account.id.int64,
+                          notification.userInfo?["id"] as? Int64 == account else { return }
+                    self.componentState?.updated(transition: .easeInOut(duration: 0.2))
+                }
+            }
+
             let headerLayout = self.updateHeader(
                 component: component,
                 availableSize: availableSize,
@@ -3942,18 +3972,27 @@ private final class WalletScreenComponent: Component {
                 transition: transition,
                 component: AnyComponent(WalletCardComponent(
                     theme: environment.theme,
-                    balance: self.displayBalance,
+                    balance: self.ngAmount == nil ? self.displayBalance : self.ngAmount?.nano,
+                    localAmountText: self.ngAmount?.display(environment.dateTimeFormat.decimalSeparator),
                     fiatCurrency: fiatCurrency,
                     fiatRate: fiatRate,
                     dateTimeFormat: environment.dateTimeFormat,
                     name: self.accountName,
-                    address: walletAddress ?? "",
+                    address: ngActive ? "" : (walletAddress ?? ""),
                     isVisible: environment.isVisible,
                     cardPressed: { [weak self] in
-                        self?.openReceive()
+                        if ngActive || self?.ngAmount != nil {
+                            self?.ngOpenHistory()
+                        } else {
+                            self?.openReceive()
+                        }
                     },
                     qrPressed: { [weak self] in
-                        self?.openReceive()
+                        if ngActive || self?.ngAmount != nil {
+                            self?.ngOpenHistory()
+                        } else {
+                            self?.openReceive()
+                        }
                     },
                     qrAccessibilityLabel: environment.strings.Wallet_Receive_ShowQR
                 )),
@@ -4025,9 +4064,14 @@ private final class WalletScreenComponent: Component {
                             color: environment.theme.list.itemCheckColors.foregroundColor
                         ))
                     ),
-                    isEnabled: walletAddress != nil,
+                    isEnabled: ngActive || walletAddress != nil,
                     action: { [weak self] in
-                        self?.openReceive()
+                        guard let self else { return }
+                        if ngActive || self.ngAmount != nil {
+                            NGMoney.topUp(context: component.context, from: self)
+                        } else {
+                            self.openReceive()
+                        }
                     }
                 )),
                 environment: {},
@@ -4063,10 +4107,15 @@ private final class WalletScreenComponent: Component {
                             color: environment.theme.list.itemCheckColors.foregroundColor
                         ))
                     ),
-                    isEnabled: walletAddress != nil && !self.isResolvingSigningAccess,
+                    isEnabled: (ngActive || walletAddress != nil) && !self.isResolvingSigningAccess,
                     displaysProgress: self.isResolvingSigningAccess,
                     action: { [weak self] in
-                        self?.openSend()
+                        guard let self else { return }
+                        if ngActive || self.ngAmount != nil {
+                            NGMoney.send(context: component.context, from: self)
+                        } else {
+                            self.openSend()
+                        }
                     }
                 )),
                 environment: {},
@@ -4093,6 +4142,27 @@ private final class WalletScreenComponent: Component {
 
             let buttonsHeight = max(addFundsButtonSize.height, sendButtonSize.height)
             var contentHeight = buttonsOriginY + buttonsHeight
+            if ngActive {
+                let button: UIButton
+                if let current = self.ngHistory {
+                    button = current
+                } else {
+                    button = UIButton(type: .system)
+                    button.titleLabel?.font = .systemFont(ofSize: 14.0, weight: .medium)
+                    button.titleLabel?.adjustsFontSizeToFitWidth = true
+                    button.addAction(UIAction { [weak self] _ in self?.ngOpenHistory() }, for: .touchUpInside)
+                    self.topContentContainerView.addSubview(button)
+                    self.ngHistory = button
+                }
+                let detail = local.receipts.first.map { "−" + NGNumber.amount($0.micro, compact: true) + " GRAM" } ?? "Операции"
+                button.setTitle("Только на устройстве  ·  " + detail + "  ›", for: .normal)
+                button.setTitleColor(environment.theme.list.itemAccentColor, for: .normal)
+                button.frame = CGRect(x: environment.safeInsets.left + sideInset, y: contentHeight, width: cardWidth, height: 44.0)
+                contentHeight += 44.0
+            } else if let button = self.ngHistory {
+                button.removeFromSuperview()
+                self.ngHistory = nil
+            }
             ComponentTransition.immediate.setFrame(
                 view: self.topContentContainerView,
                 frame: CGRect(
