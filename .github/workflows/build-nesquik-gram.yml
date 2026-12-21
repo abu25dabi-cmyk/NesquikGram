@@ -10,6 +10,12 @@ on:
         required: true
         default: ipa
         options: [ipa, check, toolchain, import]
+      inspector:
+        description: Runner for checks and SDK selection (Intel fallback if arm64 capacity is limited)
+        type: choice
+        required: true
+        default: macos-latest
+        options: [macos-latest, macos-26-intel, xcode-27]
       digest:
         description: SHA-256 of a reviewed git patch on ng-source (import only)
         type: string
@@ -64,7 +70,7 @@ jobs:
 
   inspect:
     if: inputs.task != 'import' && github.actor == github.repository_owner && github.ref == 'refs/heads/master'
-    runs-on: macos-latest
+    runs-on: ${{ inputs.inspector == 'macos-26-intel' && 'macos-26-intel' || (inputs.inspector == 'xcode-27' && 'xcode-27' || 'macos-latest') }}
     timeout-minutes: 15
     outputs:
       runner: ${{ steps.sdk.outputs.runner }}
@@ -78,13 +84,21 @@ jobs:
             build-system/NesquikGram
       - name: Identify the matching SDK
         id: sdk
+        env:
+          INSPECTOR: ${{ inputs.inspector }}
         run: |
           set -eu
           VER=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
           df -h .
           ls -d /Applications/Xcode*.app
-          if [[ -d "/Applications/Xcode_$VER.app" ]]; then
-            echo runner=macos-latest >> "$GITHUB_OUTPUT"
+          if [[ "$VER" == 27.* && "$RUNNER_ARCH" != ARM64 ]]; then
+            echo runner=xcode-27 >> "$GITHUB_OUTPUT"
+          elif [[ -d "/Applications/Xcode_$VER.app" ]]; then
+            if [[ "$INSPECTOR" == xcode-27 ]]; then
+              echo runner=xcode-27 >> "$GITHUB_OUTPUT"
+            else
+              echo runner=macos-latest >> "$GITHUB_OUTPUT"
+            fi
           elif [[ "$VER" == 27.* ]]; then
             echo runner=xcode-27 >> "$GITHUB_OUTPUT"
           else
