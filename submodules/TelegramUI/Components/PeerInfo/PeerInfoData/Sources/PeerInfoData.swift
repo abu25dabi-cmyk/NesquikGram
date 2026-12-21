@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import NesquikGramMod
 import TelegramCore
 import SwiftSignalKit
 import AccountContext
@@ -1594,7 +1595,24 @@ public func peerInfoScreenData(
             }
 
             let forcedLinkedCommunityId = Atomic<EnginePeer.Id?>(value: nil)
-            
+            let ngHasGifts: Signal<Bool, NoError>
+            if isMyProfile && peerId == context.account.peerId {
+                let account = context.account.id.int64
+                ngHasGifts = Signal { subscriber in
+                    let read = {
+                        let values = NGStore.shared.read(account)
+                        subscriber.putNext(values.giftPaneEnabled && !values.publicGifts.isEmpty)
+                    }
+                    let observer = NGObservation { note in
+                        if note.userInfo?["id"] as? Int64 == account, note.userInfo?["gifts"] as? Bool == true { read() }
+                    }
+                    read()
+                    return ActionDisposable { withExtendedLifetime(observer) {} }
+                } |> distinctUntilChanged
+            } else {
+                ngHasGifts = .single(false)
+            }
+
             return combineLatest(
                 context.account.viewTracker.peerView(peerId, updateData: true),
                 peerInfoAvailableMediaPanes(context: context, peerId: peerId, chatLocation: chatLocation, isMyProfile: isMyProfile, chatLocationContextHolder: chatLocationContextHolder, sharedMediaFromForumTopic: sharedMediaFromForumTopic),
@@ -1617,17 +1635,16 @@ public func peerInfoScreenData(
                 premiumGiftOptions,
                 webAppPermissions,
                 savedMusicContext.state,
-                combineLatest(businessConnectedBot, walletBalance, agentState)
+                combineLatest(businessConnectedBot, walletBalance, agentState, ngHasGifts)
             )
             |> mapToSignal { peerView, availablePanes, globalNotificationSettings, encryptionKeyFingerprint, status, hasStories, hasStoryArchive, recommendedBots, accountIsPremium, savedMessagesPeer, hasSavedMessagesChats, hasSavedMessages, hasSavedMessageTags, hasBotPreviewItems, personalChannel, privacySettings, starsRevenueContextAndState, revenueContextAndState, premiumGiftOptions, webAppPermissions, savedMusicState, businessConnectedBotAndWalletBalanceAndAgentState -> Signal<PeerInfoScreenData, NoError> in
-                let (businessConnectedBot, walletBalance, agentState) = businessConnectedBotAndWalletBalanceAndAgentState
+                let (businessConnectedBot, walletBalance, agentState, ngDisplay) = businessConnectedBotAndWalletBalanceAndAgentState
                 var availablePanes = availablePanes
                 if isMyProfile {
                     availablePanes?.insert(.stories, at: 0)
-                    if availablePanes != nil, profileGiftsContext != nil, let cachedData = peerView.cachedData as? CachedUserData {
-                        if let starGiftsCount = cachedData.starGiftsCount, starGiftsCount > 0 {
-                            availablePanes?.insert(.gifts, at: 1)
-                        }
+                    if availablePanes != nil, profileGiftsContext != nil,
+                       ngDisplay || ((peerView.cachedData as? CachedUserData)?.starGiftsCount ?? 0) > 0 {
+                        availablePanes?.insert(.gifts, at: 1)
                     }
                     if let hasStoryArchive, hasStoryArchive {
                         availablePanes?.append(.storyArchive)

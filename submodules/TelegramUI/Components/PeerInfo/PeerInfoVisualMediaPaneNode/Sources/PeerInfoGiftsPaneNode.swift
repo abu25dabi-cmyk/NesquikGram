@@ -1,5 +1,6 @@
 import AsyncDisplayKit
 import UIKit
+import NesquikGramGifts
 import Display
 import ComponentFlow
 import TelegramCore
@@ -97,6 +98,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
     /// through the layout's transition.
     private var receivesPageColor = false
     private let scrollNode: ASScrollNode
+    private var ngRows: NGProfileGiftRows?
     private var giftsListView: GiftsListView
     
     private let tabSelector = ComponentView<Empty>()
@@ -239,6 +241,12 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
         self.scrollNode.view.contentInsetAdjustmentBehavior = .never
         self.scrollNode.view.delegate = self
         self.scrollNode.view.scrollsToTop = false
+        if self.peerId == self.context.account.peerId {
+            let rows = NGProfileGiftRows(context: self.context)
+            rows.onUpdate = { [weak self] in self?.updateScrolling(transition: .immediate) }
+            self.ngRows = rows
+            self.scrollNode.view.addSubview(rows)
+        }
         
         if let tabSelectorView = self.tabSelector.view {
             self.scrollNode.view.insertSubview(self.giftsListView, aboveSubview: tabSelectorView)
@@ -753,6 +761,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                 })
             }
             
+            if let rows = self.ngRows {
+                topInset += rows.place(top: topInset, width: params.size.width, inset: params.sideInset, visible: visibleBounds, enabled: self.currentCollection == .all && !self.isReordering)
+            }
             var contentHeight = self.giftsListView.updateScrolling(topInset: topInset, visibleBounds: visibleBounds, transition: transition)
             
             var bottomScrollInset: CGFloat = 0.0

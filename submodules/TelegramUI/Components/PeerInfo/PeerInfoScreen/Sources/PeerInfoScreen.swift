@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import NesquikGramMod
 import Display
 import AsyncDisplayKit
 import TelegramCore
@@ -7213,6 +7214,7 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
     
     override public func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        NGWeatherView.leave(self)
         
         if self.resetsHeaderExpansionOnDisappear {
             self.resetsHeaderExpansionOnDisappear = false
@@ -7304,6 +7306,7 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
     
     override public func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        NGWeatherView.enter(.profile, owner: self)
         
         DispatchQueue.main.async { [weak self] in
             self?.didAppear = true

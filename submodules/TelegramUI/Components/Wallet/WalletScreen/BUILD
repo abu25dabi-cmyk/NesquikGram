@@ -12,6 +12,7 @@ swift_library(
         "-warnings-as-errors",
     ],
     deps = [
+        "//submodules/NesquikGramMod",
         "//submodules/LottieBinding",
         "//submodules/TelegramUI/Components/LottieComponent",
         "//submodules/AsyncDisplayKit",

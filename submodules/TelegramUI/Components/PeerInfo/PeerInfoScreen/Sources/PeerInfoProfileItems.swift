@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import NesquikGramMod
 import Display
 import AccountContext
 import TelegramPresentationData
@@ -181,7 +182,8 @@ func infoItems(
         }
         
         if let phone = user.phone {
-            let formattedPhone = formatPhoneNumber(context: context, number: phone)
+            let displayNumber = isMyProfile && user.id == context.account.peerId ? NGStore.shared.read(context.account.id.int64).phone : nil
+            let formattedPhone = displayNumber ?? formatPhoneNumber(context: context, number: phone)
             let label: String
             if formattedPhone.hasPrefix("+888 ") {
                 label = presentationData.strings.UserInfo_AnonymousNumberLabel

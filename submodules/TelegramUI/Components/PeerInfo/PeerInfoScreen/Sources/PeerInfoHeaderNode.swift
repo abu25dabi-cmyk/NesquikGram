@@ -1,5 +1,7 @@
 import Foundation
 import UIKit
+import NesquikGramMod
+import NesquikGramGifts
 import AsyncDisplayKit
 import Display
 import TelegramCore
@@ -94,6 +96,28 @@ final class PeerInfoHeaderNode: ASDisplayNode {
     private let isPremiumDisabled: Bool
     private weak var controller: PeerInfoScreenImpl?
     private var presentationData: PresentationData?
+    private var ngEntrance: NGEntrance?
+    private var ngSettingsObservation: NGObservation?
+    private var ngCanOpen: Bool {
+        (self.isSettings || self.isMyProfile) && self.peer?.id == self.context.account.peerId &&
+            self.state?.isEditing != true && NGStore.shared.account == self.context.account.id.int64
+    }
+
+    private func ngTitleContains(_ point: CGPoint) -> Bool {
+        guard self.ngCanOpen, let node = self.titleNode.stateNode(forKey: self.isAvatarExpanded ? TitleNodeStateExpanded : TitleNodeStateRegular) else { return false }
+        let rect = node.view.convert(node.view.bounds, to: self.view)
+        return !rect.isEmpty && rect.insetBy(dx: -6, dy: -6).contains(point)
+    }
+
+    private func ngOpen() {
+        guard self.ngCanOpen else { return }
+        let context = self.context
+        let controller = NGSettingsController(account: context.account.id.int64, realStars: context.starsContext?.currentState?.balance.value ?? 0, openGifts: { owner in
+            NGGiftLibrary.open(context: context, from: owner)
+        })
+        NGPresentation.show(controller, from: self.view)
+    }
+
     private var state: PeerInfoState?
     private var peer: EnginePeer?
     private var threadData: MessageHistoryThreadData?
@@ -420,8 +444,22 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         self.addSubnode(self.searchContainer)
         self.addSubnode(self.searchBarContainer)
         
+        if self.isSettings || self.isMyProfile {
+            self.ngEntrance = NGEntrance(in: self.view, titleHit: { [weak self] point in
+                self?.ngTitleContains(point) ?? false
+            }, enabled: { [weak self] in self?.ngCanOpen ?? false }, open: { [weak self] in self?.ngOpen() })
+            self.ngSettingsObservation = NGObservation { [weak self] notification in
+                guard let self, notification.userInfo?["id"] as? Int64 == self.context.account.id.int64 else { return }
+                self.requestUpdateLayout?(false)
+            }
+        }
         self.avatarListNode.avatarContainerNode.tapped = { [weak self] in
-            self?.initiateAvatarExpansion(gallery: false, first: false)
+            guard let self else { return }
+            if let entrance = self.ngEntrance {
+                entrance.avatar { [weak self] in self?.initiateAvatarExpansion(gallery: false, first: false) }
+            } else {
+                self.initiateAvatarExpansion(gallery: false, first: false)
+            }
         }
         self.avatarListNode.avatarContainerNode.contextAction = { [weak self] node, gesture in
             self?.displayAvatarContextMenu?(node, gesture)
@@ -691,9 +729,12 @@ final class PeerInfoHeaderNode: ASDisplayNode {
             backgroundCoverSubject = nil
         }
         
+        let ngProfile = (self.isSettings || self.isMyProfile) && peer?.id == self.context.account.peerId ? NGStore.shared.read(self.context.account.id.int64) : nil
         let currentSavedMusic = self.profileMusic(peer: peer, screenData: screenData)
         let currentWalletBalance: Int64?
-        if !self.isSettings, let balance = (screenData?.cachedData as? CachedUserData)?.walletCard?.balance, balance >= 100_000_000 {
+        if !self.isSettings, ngProfile?.gram != nil {
+            currentWalletBalance = 0
+        } else if !self.isSettings, let balance = (screenData?.cachedData as? CachedUserData)?.walletCard?.balance, balance >= 100_000_000 {
             currentWalletBalance = balance
         } else {
             currentWalletBalance = nil
@@ -727,6 +768,10 @@ final class PeerInfoHeaderNode: ASDisplayNode {
             }
             if peer.isVerified {
                 credibilityIcon = .verified
+            }
+            if let ngProfile, !peer.isFake && !peer.isScam {
+                if ngProfile.premium && !peer.isVerified { credibilityIcon = .premium }
+                if ngProfile.verified && !peer.isVerified { verifiedIcon = .verified }
             }
             if let verificationIconFileId = peer.verificationIconFileId {
                 verifiedIcon = .emojiStatus(PeerEmojiStatus(content: .emoji(fileId: verificationIconFileId), expirationDate: nil))
@@ -1270,8 +1315,8 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         var panelSubtitleString: (text: String, attributes: MultiScaleTextState.Attributes)?
         let usernameString: (text: String, attributes: MultiScaleTextState.Attributes)
         if let peer = peer {
-            isPremium = peer.isPremium
-            isVerified = peer.isVerified
+            isPremium = peer.isPremium || ngProfile?.premium == true
+            isVerified = peer.isVerified || ngProfile?.verified == true
             isFake = peer.isFake || peer.isScam
         }
         
@@ -1314,7 +1359,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
             smallTitleAttributes = MultiScaleTextState.Attributes(font: Font.medium(28.0), color: .white, shadowColor: titleShadowColor)
             
             if self.isSettings, case let .user(user) = peer {
-                var subtitle = formatPhoneNumber(context: self.context, number: user.phone ?? "")
+                var subtitle = ngProfile?.phone ?? formatPhoneNumber(context: self.context, number: user.phone ?? "")
                 
                 if let mainUsername = user.addressName, !mainUsername.isEmpty {
                     subtitle = "\(subtitle) • @\(mainUsername)"
@@ -1328,7 +1373,9 @@ final class PeerInfoHeaderNode: ASDisplayNode {
                 let subtitleColor: UIColor
                 subtitleColor = .white
                 
-                subtitleStringText = presentationData.strings.Presence_online
+                var details = [ngProfile?.phone ?? presentationData.strings.Presence_online]
+                if let stars = ngProfile?.stars { details.append("★ " + NGNumber.grouped(stars)) }
+                subtitleStringText = details.joined(separator: " · ")
                 subtitleAttributes = MultiScaleTextState.Attributes(font: Font.regular(17.0), color: subtitleColor)
                 smallSubtitleAttributes = MultiScaleTextState.Attributes(font: Font.regular(16.0), color: .white, shadowColor: titleShadowColor)
                 
@@ -2542,6 +2589,11 @@ final class PeerInfoHeaderNode: ASDisplayNode {
                     titleCenterX: hasStrip ? titleFrame.midX : nil,
                     sideInsets: sideInsets,
                     bottomHeight: !buttonKeys.isEmpty ? 81.0 : 30.0,
+                    localIcons: NGGiftLibrary.cover(ngProfile),
+                    localAction: { [weak self] id in
+                        guard let self else { return }
+                        NGGiftLibrary.show(id, context: self.context, from: self.view)
+                    },
                     action: { [weak self] gift in
                         guard let self, case let .unique(gift) = gift.gift else {
                             return
@@ -2621,7 +2673,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
                 self.walletBalance = componentView
                 return componentView
             }()
-            let formattedBalance = formatTonAmountText(currentWalletBalance, dateTimeFormat: presentationData.dateTimeFormat, maxDecimalPositions: 2)
+            let formattedBalance = ngProfile?.gram.map { NGNumber.amount($0, compact: true).replacingOccurrences(of: ",", with: presentationData.dateTimeFormat.decimalSeparator) } ?? formatTonAmountText(currentWalletBalance, dateTimeFormat: presentationData.dateTimeFormat, maxDecimalPositions: 2)
             let decimalSeparator = presentationData.dateTimeFormat.decimalSeparator
             let isOverlay = self.isAvatarExpanded || hasBackground
             let primaryColor = isOverlay ? UIColor.white : presentationData.theme.list.itemPrimaryTextColor
@@ -3000,6 +3052,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
             return result
         }
         
+        if self.ngTitleContains(point) { return self.view }
         if result == self.view || result == self.regularContentNode.view || result == self.editingContentNode.view {
             return nil
         }

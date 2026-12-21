@@ -6,3 +6,36 @@ swift_library(
     srcs = glob(["Sources/**/*.swift"]),
     visibility = ["//visibility:public"],
 )
+
+swift_library(
+    name = "Contacts",
+    module_name = "NesquikGramContacts",
+    srcs = glob(["Contacts/**/*.swift"]),
+    deps = [
+        ":NesquikGramMod",
+        "//submodules/AccountContext",
+        "//submodules/SSignalKit/SwiftSignalKit",
+        "//submodules/TelegramCore",
+        "//submodules/TelegramPresentationData",
+        "//submodules/TelegramStringFormatting",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+swift_library(
+    name = "Gifts",
+    module_name = "NesquikGramGifts",
+    srcs = glob(["Gifts/**/*.swift"]),
+    deps = [
+        ":NesquikGramMod",
+        ":Contacts",
+        "//submodules/AccountContext",
+        "//submodules/ComponentFlow",
+        "//submodules/Display",
+        "//submodules/SSignalKit/SwiftSignalKit",
+        "//submodules/TelegramCore",
+        "//submodules/TelegramPresentationData",
+        "//submodules/TelegramUI/Components/Gifts/GiftItemComponent",
+    ],
+    visibility = ["//visibility:public"],
+)

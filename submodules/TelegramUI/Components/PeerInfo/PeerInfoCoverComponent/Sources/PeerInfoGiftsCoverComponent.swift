@@ -34,6 +34,8 @@ public final class PeerInfoGiftsCoverComponent: Component {
     /// Keeps the icons off the navigation buttons and out of a side strip (iPhone Duo).
     public let sideInsets: PeerInfoSideInsets
     public let bottomHeight: CGFloat
+    private let localIcons: [(UUID, ProfileGiftsContext.State.StarGift)]
+    private let localAction: ((UUID) -> Void)?
     public let action: (ProfileGiftsContext.State.StarGift) -> Void
     
     public init(
@@ -52,6 +54,8 @@ public final class PeerInfoGiftsCoverComponent: Component {
         titleCenterX: CGFloat?,
         sideInsets: PeerInfoSideInsets,
         bottomHeight: CGFloat,
+        localIcons: [(UUID, ProfileGiftsContext.State.StarGift)] = [],
+        localAction: ((UUID) -> Void)? = nil,
         action: @escaping (ProfileGiftsContext.State.StarGift) -> Void
     ) {
         self.context = context
@@ -69,11 +73,13 @@ public final class PeerInfoGiftsCoverComponent: Component {
         self.titleCenterX = titleCenterX
         self.sideInsets = sideInsets
         self.bottomHeight = bottomHeight
+        self.localIcons = localIcons
+        self.localAction = localAction
         self.action = action
     }
     
     public static func ==(lhs: PeerInfoGiftsCoverComponent, rhs: PeerInfoGiftsCoverComponent) -> Bool {
-        if lhs.context !== rhs.context {
+        if lhs.context !== rhs.context || lhs.localIcons.map({ $0.0 }) != rhs.localIcons.map({ $0.0 }) {
             return false
         }
         if lhs.peerId != rhs.peerId {
@@ -174,9 +180,10 @@ public final class PeerInfoGiftsCoverComponent: Component {
                 return
             }
             let location = gestureRecognizer.location(in: self)
-            for (_, iconLayer) in self.iconLayers {
+            for (id, iconLayer) in self.iconLayers {
                 if iconLayer.frame.contains(location) {
-                    component.action(iconLayer.gift)
+                    if let uuid = id.base as? UUID { component.localAction?(uuid) }
+                    else { component.action(iconLayer.gift) }
                     break
                 }
             }
@@ -214,7 +221,8 @@ public final class PeerInfoGiftsCoverComponent: Component {
                         guard let self, let component = self.component else {
                             return false
                         }
-                        component.action(starGift)
+                        if let uuid = id.base as? UUID { component.localAction?(uuid) }
+                        else { component.action(starGift) }
                         return true
                     }
                     elements.append((iconLayer.frame, element))
@@ -292,7 +300,8 @@ public final class PeerInfoGiftsCoverComponent: Component {
                     
             let iconSize = CGSize(width: 32.0, height: 32.0)
             
-            let giftIds = self.gifts.map { gift in
+            let displayGifts = component.localIcons.map { $0.1 } + self.gifts
+            let giftIds = displayGifts.map { gift in
                 if case let .unique(gift) = gift.gift {
                     return gift.id
                 } else {
@@ -364,12 +373,14 @@ public final class PeerInfoGiftsCoverComponent: Component {
                                                                           
             var validIds = Set<AnyHashable>()
             var index = 0
-            for gift in self.gifts.prefix(12) {
+            for gift in displayGifts.prefix(12) {
                 guard index < self.iconPositions.count else {
                     break
                 }
                 let id: AnyHashable
-                if case let .unique(uniqueGift) = gift.gift {
+                if index < component.localIcons.count {
+                    id = component.localIcons[index].0
+                } else if case let .unique(uniqueGift) = gift.gift {
                     id = uniqueGift.slug
                 } else {
                     id = index
