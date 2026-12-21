@@ -1,0 +1,1304 @@
+diff --git a/submodules/Display/BUILD b/submodules/Display/BUILD
+index 79405e3..3b4f758 100644
+--- a/submodules/Display/BUILD
++++ b/submodules/Display/BUILD
+@@ -14,6 +14,7 @@ swift_library(
+         "-warnings-as-errors",
+     ],
+     deps = [
++        "//submodules/NesquikGramMod",
+     	"//submodules/ObjCRuntimeUtils:ObjCRuntimeUtils",
+     	"//submodules/UIKitRuntimeUtils:UIKitRuntimeUtils",
+         "//submodules/AppBundle:AppBundle",
+diff --git a/submodules/Display/Source/Font.swift b/submodules/Display/Source/Font.swift
+index e53d8ae..f48611e 100644
+--- a/submodules/Display/Source/Font.swift
++++ b/submodules/Display/Source/Font.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import UIKit
++import NesquikGramMod
+ 
+ public struct Font {
+     public enum Design {
+@@ -157,9 +158,19 @@ public struct Font {
+         }
+     }
+ 
++    private static var ngTextDesign: Design {
++        switch NGStore.shared.appearance.font {
++        case .system: return .regular
++        case .rounded: return .round
++        case .mono: return .monospace
++        case .serif: return .serif
++        }
++    }
++
+     private static let cache = Cache()
+     
+     public static func with(size: CGFloat, design: Design = .regular, weight: Weight = .regular, width: Width = .standard, traits: Traits = []) -> UIFont {
++        let design: Design = design == .regular ? self.ngTextDesign : design
+         let key = "\(size)_\(design.key)_\(weight.key)_\(width.key)_\(traits.rawValue)"
+         
+         if let cachedFont = self.cache.get(key) {
+@@ -289,18 +300,26 @@ public struct Font {
+     }
+     
+     public static func regular(_ size: CGFloat) -> UIFont {
++        let design = self.ngTextDesign
++        if design != .regular { return self.with(size: size, design: design, weight: .regular) }
+         return UIFont.systemFont(ofSize: size)
+     }
+     
+     public static func medium(_ size: CGFloat) -> UIFont {
++        let design = self.ngTextDesign
++        if design != .regular { return self.with(size: size, design: design, weight: .medium) }
+         return UIFont.systemFont(ofSize: size, weight: UIFont.Weight.medium)
+     }
+     
+     public static func semibold(_ size: CGFloat) -> UIFont {
++        let design = self.ngTextDesign
++        if design != .regular { return self.with(size: size, design: design, weight: .semibold) }
+         return UIFont.systemFont(ofSize: size, weight: UIFont.Weight.semibold)
+     }
+     
+     public static func bold(_ size: CGFloat) -> UIFont {
++        let design = self.ngTextDesign
++        if design != .regular { return self.with(size: size, design: design, weight: .bold) }
+         if #available(iOS 8.2, *) {
+             return UIFont.boldSystemFont(ofSize: size)
+         } else {
+@@ -313,6 +332,8 @@ public struct Font {
+     }
+     
+     public static func light(_ size: CGFloat) -> UIFont {
++        let design = self.ngTextDesign
++        if design != .regular { return self.with(size: size, design: design, weight: .light) }
+         return UIFont.systemFont(ofSize: size, weight: UIFont.Weight.light)
+     }
+     
+diff --git a/submodules/NesquikGramMod/Sources/Appearance.swift b/submodules/NesquikGramMod/Sources/Appearance.swift
+new file mode 100644
+index 0000000..242021f
+--- /dev/null
++++ b/submodules/NesquikGramMod/Sources/Appearance.swift
+@@ -0,0 +1,140 @@
++import UIKit
++
++public extension NGAccent {
++    var color: UIColor {
++        switch self {
++        case .telegram: return UIColor(red: 0.20, green: 0.56, blue: 1.0, alpha: 1)
++        case .blue: return UIColor(red: 0.04, green: 0.50, blue: 1.0, alpha: 1)
++        case .violet: return UIColor(red: 0.57, green: 0.37, blue: 1.0, alpha: 1)
++        case .rose: return UIColor(red: 0.98, green: 0.31, blue: 0.57, alpha: 1)
++        case .mint: return UIColor(red: 0.05, green: 0.74, blue: 0.60, alpha: 1)
++        case .orange: return .systemOrange
++        }
++    }
++}
++
++public extension NGAppearance {
++    func materialTint(_ base: UIColor?, dark: Bool) -> UIColor? {
++        guard style != .system else { return base }
++        let strength = max(0, min(1, CGFloat(100 - transparency) / 100))
++        let color = base ?? UIColor(white: dark ? 0.08 : 0.98, alpha: 1.0)
++        let opacity = style == .matte ? 0.5 + 0.5 * strength : strength
++        return color.withAlphaComponent(opacity)
++    }
++}
++
++public extension NGFont {
++    func apply(_ base: UIFont) -> UIFont {
++        let design: UIFontDescriptor.SystemDesign
++        switch self {
++        case .system: return base
++        case .rounded: design = .rounded
++        case .mono: design = .monospaced
++        case .serif: design = .serif
++        }
++        guard let descriptor = base.fontDescriptor.withDesign(design) else { return base }
++        return UIFont(descriptor: descriptor, size: base.pointSize)
++    }
++}
++
++public final class NGObservation {
++    private var token: NSObjectProtocol?
++
++    public init(_ name: Notification.Name = NGStore.changed, block: @escaping (Notification) -> Void) {
++        token = NotificationCenter.default.addObserver(forName: name, object: NGStore.shared, queue: .main) { value in
++            block(value)
++        }
++    }
++    deinit {
++        if let token { NotificationCenter.default.removeObserver(token) }
++    }
++}
++
++/// Use the application's own avatar callback. Only delay the single tap, and
++/// cancel it as soon as the user begins the sequence. A scroll is not a tap.
++public final class NGEntrance: NSObject, UIGestureRecognizerDelegate {
++    private var counter = NGTapCounter()
++    private var lastHit: TimeInterval?
++    private var pending: DispatchWorkItem?
++    private let titleHit: (CGPoint) -> Bool
++    private let enabled: () -> Bool
++    private let open: () -> Void
++    private weak var recognizer: UITapGestureRecognizer?
++
++    public init(in view: UIView, titleHit: @escaping (CGPoint) -> Bool, enabled: @escaping () -> Bool,
++                open: @escaping () -> Void) {
++        self.titleHit = titleHit
++        self.enabled = enabled
++        self.open = open
++        super.init()
++        let gesture = UITapGestureRecognizer(target: self, action: #selector(self.tapped))
++        gesture.cancelsTouchesInView = false
++        gesture.delaysTouchesBegan = false
++        gesture.delaysTouchesEnded = false
++        gesture.delegate = self
++        view.addGestureRecognizer(gesture)
++        recognizer = gesture
++    }
++
++    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
++        guard let view = recognizer?.view, enabled() else { return false }
++        return titleHit(touch.location(in: view))
++    }
++
++    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
++                                  shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
++        return true
++    }
++
++    @objc private func tapped() { hit(nil) }
++
++    public func avatar(_ action: @escaping () -> Void) {
++        guard enabled() else { action(); return }
++        hit(action)
++    }
++
++    private func hit(_ action: (() -> Void)?) {
++        pending?.cancel()
++        pending = nil
++        let now = ProcessInfo.processInfo.systemUptime
++        let first = lastHit.map { now - $0 >= 2.0 } ?? true
++        lastHit = now
++        if counter.tap(at: now) {
++            lastHit = nil
++            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
++            open()
++        } else if let action, first {
++            let item = DispatchWorkItem { [weak self] in
++                guard let self, self.recognizer?.view?.window != nil else { return }
++                self.lastHit = nil
++                self.counter = NGTapCounter()
++                action()
++            }
++            pending = item
++            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: item)
++        }
++    }
++
++    deinit { pending?.cancel() }
++}
++
++public enum NGPresentation {
++    public static func show(_ controller: UIViewController, from view: UIView) {
++        guard var owner = view.window?.rootViewController else { return }
++        while let child = owner.presentedViewController {
++            guard !child.isBeingDismissed else { return }
++            owner = child
++        }
++        let nav = UINavigationController(rootViewController: controller)
++        nav.modalPresentationStyle = .fullScreen
++        nav.navigationBar.prefersLargeTitles = false
++        nav.view.tintColor = NGStore.shared.appearance.accent.color
++        owner.present(nav, animated: true)
++    }
++
++    public static func notice(_ owner: UIViewController, title: String, text: String) {
++        let alert = UIAlertController(title: title, message: text, preferredStyle: .alert)
++        alert.addAction(UIAlertAction(title: "OK", style: .default))
++        owner.present(alert, animated: true)
++    }
++}
+diff --git a/submodules/NesquikGramMod/Sources/Settings.swift b/submodules/NesquikGramMod/Sources/Settings.swift
+new file mode 100644
+index 0000000..e2cfee9
+--- /dev/null
++++ b/submodules/NesquikGramMod/Sources/Settings.swift
+@@ -0,0 +1,478 @@
++import UIKit
++
++private enum NGRow: Int, CaseIterable {
++    case glass, blur, typography, stars, gram, number, premium, verified, gifts
++    case weather, density, speed, area, economy, help, presets, reset
++
++    var spec: (label: String, symbol: String, color: UIColor) {
++        switch self {
++        case .glass: return ("Прозрачность Liquid Glass", "drop.fill", .systemBlue)
++        case .blur: return ("Размытие (Blur)", "circle.dotted", .systemIndigo)
++        case .typography: return ("Шрифт и акцентный цвет", "textformat", .systemPurple)
++        case .stars: return ("Звёзды Telegram", "star.fill", .systemOrange)
++        case .gram: return ("Баланс GRAM / TON", "diamond.fill", .systemBlue)
++        case .number: return ("Номер +888", "phone.fill", .systemGreen)
++        case .premium: return ("Telegram Premium (визуально)", "star.circle.fill", .systemPurple)
++        case .verified: return ("Галочка в профиле", "checkmark.seal.fill", .systemBlue)
++        case .gifts: return ("Подарки и NFT (локально)", "gift.fill", .systemPink)
++        case .weather: return ("Погодные эффекты", "cloud.sun.fill", .systemCyan)
++        case .density: return ("Плотность частиц", "sparkles", .systemPink)
++        case .speed: return ("Скорость", "speedometer", .systemIndigo)
++        case .area: return ("Где показывать", "rectangle.stack", .systemBlue)
++        case .economy: return ("Экономия батареи", "battery.75", .systemGreen)
++        case .help: return ("Инструкция (вход по 10 тапам)", "info.circle.fill", .systemBlue)
++        case .presets: return ("Пресеты оформления", "paintpalette.fill", .systemPurple)
++        case .reset: return ("Сбросить настройки", "arrow.counterclockwise", .systemRed)
++        }
++    }
++
++    var slider: WritableKeyPath<NGAppearance, Int>? {
++        switch self {
++        case .glass: return \.transparency
++        case .blur: return \.blur
++        case .density: return \.density
++        case .speed: return \.speed
++        default: return nil
++        }
++    }
++}
++
++private final class NGSymbol: UIView {
++    private let tint = CAGradientLayer()
++    init(_ symbol: String, _ color: UIColor) {
++        super.init(frame: .zero)
++        isUserInteractionEnabled = false
++        layer.cornerRadius = 6.3
++        layer.cornerCurve = .continuous
++        clipsToBounds = true
++        tint.colors = [color.withAlphaComponent(0.75).cgColor, color.cgColor]
++        layer.addSublayer(tint)
++        let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
++        icon.contentMode = .center
++        icon.tintColor = .white
++        addSubview(icon)
++        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: 24), heightAnchor.constraint(equalToConstant: 24)])
++    }
++    required init?(coder: NSCoder) { return nil }
++    override func layoutSubviews() {
++        super.layoutSubviews()
++        tint.frame = bounds
++        subviews.first?.frame = bounds
++    }
++}
++
++public final class NGSettingsController: UITableViewController, UISearchResultsUpdating {
++    public typealias GiftAction = (UIViewController) -> Void
++    private let account: Int64
++    private let realStars: Int64
++    private let openGifts: GiftAction
++    private let search = UISearchController(searchResultsController: nil)
++    private let groups: [[NGRow]] = [
++        [.glass, .blur, .typography],
++        [.stars, .gram, .number, .premium, .verified, .gifts],
++        [.weather, .density, .speed, .area, .economy],
++        [.help, .presets, .reset]
++    ]
++    private var rows: [[NGRow]] = []
++    private var observation: NGObservation?
++    private var value: NGValues { NGStore.shared.read(account) }
++
++    public init(account: Int64, realStars: Int64, openGifts: @escaping GiftAction) {
++        self.account = account
++        self.realStars = realStars
++        self.openGifts = openGifts
++        super.init(style: .insetGrouped)
++        rows = groups
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    public override func viewDidLoad() {
++        super.viewDidLoad()
++        overrideUserInterfaceStyle = .dark
++        navigationController?.overrideUserInterfaceStyle = .dark
++        tableView.backgroundColor = .black
++        tableView.separatorColor = UIColor.white.withAlphaComponent(0.14)
++        tableView.separatorInset = UIEdgeInsets(top: 0, left: 52, bottom: 0, right: 0)
++        tableView.sectionHeaderTopPadding = 0
++        tableView.sectionHeaderHeight = 8
++        tableView.sectionFooterHeight = 8
++        tableView.estimatedRowHeight = 48
++        tableView.keyboardDismissMode = .onDrag
++        navigationItem.backButtonTitle = "Назад"
++        navigationItem.leftBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "chevron.left"), style: .plain, target: self, action: #selector(close))
++        navigationItem.leftBarButtonItem?.accessibilityLabel = "Назад"
++        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .search, target: self, action: #selector(toggleSearch))
++        navigationItem.leftBarButtonItem?.tintColor = .white
++        navigationItem.rightBarButtonItem?.tintColor = .white
++        navigationItem.largeTitleDisplayMode = .never
++        definesPresentationContext = true
++        search.searchResultsUpdater = self
++        search.obscuresBackgroundDuringPresentation = false
++        search.searchBar.placeholder = "Поиск настроек"
++        search.hidesNavigationBarDuringPresentation = false
++        observation = NGObservation(NGStore.accountChanged) { [weak self] _ in
++            guard let self, self.account != NGStore.shared.account else { return }
++            self.navigationController?.dismiss(animated: false)
++        }
++        style()
++    }
++
++    public override func viewWillAppear(_ animated: Bool) {
++        super.viewWillAppear(animated)
++        style()
++        tableView.reloadData()
++    }
++
++    public override func viewDidAppear(_ animated: Bool) {
++        super.viewDidAppear(animated)
++        NGWeatherView.enter(.profile, owner: self)
++    }
++
++    public override func viewDidDisappear(_ animated: Bool) {
++        super.viewDidDisappear(animated)
++        NGWeatherView.leave(self)
++    }
++
++    private func style() {
++        let config = value.appearance
++        navigationController?.view.tintColor = config.accent.color
++        let header = UILabel()
++        header.textAlignment = .center
++        header.adjustsFontSizeToFitWidth = true
++        header.minimumScaleFactor = 0.76
++        let medium = config.font.apply(.systemFont(ofSize: 16, weight: .semibold))
++        let title = NSMutableAttributedString(string: "Настройки ", attributes: [.font: medium])
++        let italic = medium.fontDescriptor.withSymbolicTraits([.traitItalic, .traitBold]).map { UIFont(descriptor: $0, size: 16) } ?? .italicSystemFont(ofSize: 16)
++        title.append(NSAttributedString(string: "Nesquik Gram", attributes: [.font: italic]))
++        header.attributedText = title
++        let subtitle = UILabel()
++        subtitle.font = config.font.apply(.systemFont(ofSize: 11.5))
++        subtitle.textColor = .secondaryLabel
++        subtitle.text = "Секретное меню разработчика"
++        subtitle.textAlignment = .center
++        let stack = UIStackView(arrangedSubviews: [header, subtitle])
++        stack.axis = .vertical
++        stack.spacing = 1
++        stack.sizeToFit()
++        navigationItem.titleView = stack
++    }
++
++    @objc private func close() {
++        if navigationItem.searchController != nil { toggleSearch(); return }
++        dismiss(animated: true)
++    }
++
++    @objc private func toggleSearch() {
++        if navigationItem.searchController == nil {
++            navigationItem.searchController = search
++            navigationItem.hidesSearchBarWhenScrolling = false
++            search.isActive = true
++            DispatchQueue.main.async { [weak self] in self?.search.searchBar.becomeFirstResponder() }
++        } else {
++            search.searchBar.text = nil
++            search.isActive = false
++            navigationItem.searchController = nil
++            updateSearchResults(for: search)
++        }
++    }
++
++    public func updateSearchResults(for searchController: UISearchController) {
++        let term = (searchController.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
++        rows = term.isEmpty ? groups : groups.map { group in
++            group.filter { row in
++                var keywords = row.spec.label
++                switch row {
++                case .weather: keywords += " " + NGWeather.allCases.map(\.rawValue).joined(separator: " ")
++                case .typography: keywords += " стиль " + NGStyle.allCases.map(\.rawValue).joined(separator: " ")
++                case .verified: keywords += " верификация verified"
++                case .stars: keywords += " stars звезды"
++                default: break
++                }
++                return keywords.localizedStandardContains(term)
++            }
++        }.filter { !$0.isEmpty }
++        let empty = UILabel()
++        empty.textAlignment = .center
++        empty.text = "Ничего не найдено"
++        empty.textColor = .secondaryLabel
++        tableView.backgroundView = rows.isEmpty ? empty : nil
++        tableView.reloadData()
++    }
++
++    public override func numberOfSections(in tableView: UITableView) -> Int { rows.count }
++
++    public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { rows[section].count }
++
++    public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
++        let row = rows[indexPath.section][indexPath.row]
++        let current = value
++        let appearance = current.appearance
++        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
++        cell.backgroundColor = UIColor(white: 0.111, alpha: 1)
++        let title = UILabel()
++        title.text = row.spec.label
++        title.font = appearance.font.apply(.systemFont(ofSize: 15.5))
++        title.textColor = row == .reset ? .systemRed : .label
++        title.numberOfLines = 0
++        let data = UILabel()
++        data.textColor = .secondaryLabel
++        data.font = appearance.font.apply(.systemFont(ofSize: 14.5))
++        data.adjustsFontSizeToFitWidth = true
++        data.minimumScaleFactor = 0.72
++        data.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
++        data.textAlignment = .right
++        let heading = UIStackView(arrangedSubviews: [NGSymbol(row.spec.symbol, row.spec.color), title, data])
++        heading.spacing = 10
++        heading.alignment = .center
++        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
++        data.setContentHuggingPriority(.defaultHigh, for: .horizontal)
++        let body = UIStackView(arrangedSubviews: [heading])
++        body.axis = .vertical
++        body.spacing = 5
++        body.translatesAutoresizingMaskIntoConstraints = false
++        let action: Bool
++        if let key = row.slider {
++            action = false
++            let slider = UISlider()
++            slider.minimumValue = 0
++            slider.maximumValue = 100
++            slider.value = Float(appearance[keyPath: key])
++            slider.minimumTrackTintColor = appearance.accent.color
++            slider.accessibilityLabel = row.spec.label
++            data.text = "\(Int(slider.value))%"
++            slider.addAction(UIAction { [weak self, weak data, weak slider] _ in
++                guard let self, let slider else { return }
++                let rounded = Int(slider.value.rounded())
++                data?.text = "\(rounded)%"
++                slider.accessibilityValue = data?.text
++                self.change { settings in
++                    settings.appearance[keyPath: key] = rounded
++                    if (row == .glass || row == .blur) && settings.appearance.style == .system {
++                        settings.appearance.style = .glass
++                    }
++                }
++            }, for: .valueChanged)
++            body.addArrangedSubview(slider)
++            body.spacing = 1
++        } else if row == .weather {
++            action = false
++            let modes = NGWeather.allCases
++            let segment = UISegmentedControl(items: modes.map(\.rawValue))
++            segment.selectedSegmentIndex = modes.firstIndex(of: appearance.weather) ?? 0
++            segment.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: tableView.bounds.width < 375 ? 10 : 11, weight: .medium)], for: .normal)
++            segment.selectedSegmentTintColor = appearance.accent.color
++            segment.addAction(UIAction { [weak self, weak segment] _ in
++                guard let i = segment?.selectedSegmentIndex, modes.indices.contains(i) else { return }
++                self?.change { $0.appearance.weather = modes[i] }
++            }, for: .valueChanged)
++            body.spacing = 10
++            body.addArrangedSubview(segment)
++        } else if row == .premium || row == .verified || row == .economy {
++            action = false
++            let toggle = UISwitch()
++            toggle.isOn = row == .premium ? current.premium : (row == .verified ? current.verified : appearance.economy)
++            toggle.accessibilityLabel = row.spec.label
++            toggle.addAction(UIAction { [weak self, weak toggle] _ in
++                guard let toggle else { return }
++                self?.change {
++                    if row == .premium { $0.premium = toggle.isOn }
++                    if row == .verified { $0.verified = toggle.isOn }
++                    if row == .economy { $0.appearance.economy = toggle.isOn }
++                }
++            }, for: .valueChanged)
++            heading.addArrangedSubview(toggle)
++        } else {
++            action = true
++            switch row {
++            case .stars:
++                data.text = current.stars.map { NGNumber.grouped($0) + " ★" } ?? "Telegram"
++                if current.stars != nil { data.textColor = .systemYellow }
++            case .gram: data.text = current.gram.map { NGNumber.amount($0, compact: true) + " GRAM" } ?? "Telegram"
++            case .number: data.text = current.phone ?? "Telegram"
++            case .gifts: data.text = current.gifts.isEmpty ? nil : "\(current.gifts.count)"
++            case .area: data.text = appearance.area.rawValue
++            default: break
++            }
++        }
++        if action && row != .reset { cell.accessoryType = .disclosureIndicator }
++        if !action { cell.selectionStyle = .none }
++        let side: CGFloat = action && row != .reset ? 4 : 14
++        let content = cell.contentView
++        content.addSubview(body)
++        let bottom = body.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -9)
++        bottom.priority = .defaultHigh
++        NSLayoutConstraint.activate([
++            body.topAnchor.constraint(equalTo: content.topAnchor, constant: 10), bottom,
++            body.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
++            body.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -side),
++            heading.heightAnchor.constraint(greaterThanOrEqualToConstant: 26)
++        ])
++        return cell
++    }
++
++    public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
++        tableView.deselectRow(at: indexPath, animated: true)
++        let row = rows[indexPath.section][indexPath.row]
++        if search.isActive { search.isActive = false }
++        switch row {
++        case .typography: navigationController?.pushViewController(NGTypographyController(account: account), animated: true)
++        case .stars, .gram, .number: edit(row)
++        case .gifts: openGifts(self)
++        case .area:
++            let areas = NGArea.allCases
++            choose(row.spec.label, names: areas.map(\.rawValue)) { v, i in v.appearance.area = areas[i] }
++        case .presets:
++            choose("Пресеты оформления", names: ["Как в Telegram", "Прозрачное стекло", "Сакура", "Снег", "Матовый"]) { v, i in
++                let economy = v.appearance.economy
++                v.appearance = NGAppearance()
++                v.appearance.economy = economy
++                if i > 0 { v.appearance.style = i == 4 ? .matte : .glass }
++                switch i {
++                case 1: v.appearance.transparency = 85; v.appearance.blur = 42
++                case 2: v.appearance.weather = .sakura; v.appearance.font = .rounded; v.appearance.accent = .rose
++                case 3: v.appearance.weather = .snow; v.appearance.accent = .blue
++                case 4: v.appearance.transparency = 18; v.appearance.blur = 88
++                default: break
++                }
++            }
++        case .help:
++            NGPresentation.notice(self, title: "Как открыть меню", text: """
++            В своём профиле или в Настройках быстро нажмите 10 раз на имя или аватар. Пауза в две секунды обнуляет счётчик.
++
++            Значки, номер, звёзды и GRAM видны только на этом устройстве. Подарки и чеки из меню остаются здесь. Настоящие балансы, платежи и переписка не меняются.
++
++            Чтобы вернуть значение Telegram, откройте нужную строку и выберите «Как в Telegram». Для погоды можно выбрать область и снизить расход энергии.
++            """)
++        case .reset:
++            let alert = UIAlertController(title: "Сбросить настройки?", message: "Вернётся обычное оформление Telegram. Локальные подарки, суммы и история примеров для этого аккаунта будут очищены. Чаты и данные Telegram сохранятся.", preferredStyle: .alert)
++            alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
++            alert.addAction(UIAlertAction(title: "Сбросить", style: .destructive) { [weak self] _ in
++                self?.change(refresh: true) { $0 = NGValues() }
++            })
++            present(alert, animated: true)
++        default: break
++        }
++    }
++
++    private func choose(_ heading: String, names: [String], apply: @escaping (inout NGValues, Int) -> Void) {
++        let sheet = UIAlertController(title: heading, message: nil, preferredStyle: .actionSheet)
++        for (index, label) in names.enumerated() {
++            sheet.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in
++                self?.change(refresh: true) { value in apply(&value, index) }
++            })
++        }
++        sheet.addAction(UIAlertAction(title: "Отмена", style: .cancel))
++        sheet.popoverPresentationController?.sourceView = view
++        sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
++        present(sheet, animated: true)
++    }
++
++    private func change(refresh: Bool = false, _ update: (inout NGValues) -> Void) {
++        guard NGStore.shared.account == account else { return }
++        if !NGStore.shared.update(account, update) {
++            NGPresentation.notice(self, title: "Не сохранено", text: "Проверьте значение и повторите попытку.")
++        }
++        if refresh { style(); tableView.reloadData() }
++    }
++
++    private func edit(_ row: NGRow, invalid: String? = nil, raw: String? = nil) {
++        let hint: String
++        switch row {
++        case .number: hint = "Введите 8 цифр после +888. Настоящий номер для входа останется прежним."
++        case .gram: hint = "До шести знаков после запятой. Эта сумма доступна только для местных примеров перевода."
++        default: hint = "Задайте число или прибавьте к текущему. Изменения видны только вам."
++        }
++        let alert = UIAlertController(title: row.spec.label, message: invalid ?? hint, preferredStyle: .alert)
++        alert.addTextField { [weak self] field in
++            field.text = raw
++            field.keyboardType = row == .gram ? .decimalPad : .numberPad
++            field.placeholder = row == .number ? "1234 5678" : (row == .gram ? "1 250,000000" : "500 000")
++            field.clearButtonMode = .whileEditing
++            if row == .number && raw == nil { field.text = self?.value.phone.map { String($0.dropFirst(5)) } }
++        }
++        func add(_ name: String, increment: Bool) {
++            alert.addAction(UIAlertAction(title: name, style: .default) { [weak self, weak alert] _ in
++                guard let self, let input = alert?.textFields?.first?.text else { return }
++                var error: String?
++                self.change(refresh: true) { value in
++                    if row == .number {
++                        if let number = NGNumber.phone(input) { value.phone = number }
++                        else { error = "Нужны восемь цифр после +888." }
++                    } else if let parsed = NGNumber.parse(input, fraction: row == .gram) {
++                        if row == .gram { value.gram = parsed }
++                        else if !increment { value.stars = parsed }
++                        else if !value.addStars(parsed, current: self.realStars) { error = "Сумма слишком велика." }
++                    } else { error = "Проверьте формат и размер числа. " + hint }
++                }
++                if let error {
++                    DispatchQueue.main.async { [weak self] in self?.edit(row, invalid: error, raw: input) }
++                }
++            })
++        }
++        add("Установить", increment: false)
++        if row == .stars { add("Прибавить", increment: true) }
++        alert.addAction(UIAlertAction(title: "Как в Telegram", style: .default) { [weak self] _ in
++            self?.change(refresh: true) {
++                if row == .gram { $0.gram = nil }
++                if row == .stars { $0.stars = nil }
++                if row == .number { $0.phone = nil }
++            }
++        })
++        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
++        present(alert, animated: true)
++    }
++}
++
++private final class NGTypographyController: UITableViewController {
++    private let account: Int64
++    init(account: Int64) {
++        self.account = account
++        super.init(style: .insetGrouped)
++        title = "Оформление"
++    }
++    required init?(coder: NSCoder) { return nil }
++    override func numberOfSections(in tableView: UITableView) -> Int { 3 }
++    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
++        [NGStyle.allCases.count, NGFont.allCases.count, NGAccent.allCases.count][section]
++    }
++    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
++        ["Материал", "Шрифт", "Акцентный цвет"][section]
++    }
++    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
++        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
++        let config = NGStore.shared.read(account).appearance
++        var item = cell.defaultContentConfiguration()
++        let selected: Bool
++        switch indexPath.section {
++        case 0:
++            let style = NGStyle.allCases[indexPath.row]
++            item.text = style.rawValue
++            selected = style == config.style
++        case 1:
++            let font = NGFont.allCases[indexPath.row]
++            item.text = font.rawValue
++            item.textProperties.font = font.apply(.systemFont(ofSize: 17))
++            selected = font == config.font
++        default:
++            let accent = NGAccent.allCases[indexPath.row]
++            item.text = accent.rawValue
++            item.image = UIImage(systemName: "circle.fill")
++            item.imageProperties.tintColor = accent.color
++            selected = accent == config.accent
++        }
++        cell.contentConfiguration = item
++        cell.accessoryType = selected ? .checkmark : .none
++        return cell
++    }
++    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
++        NGStore.shared.update(account) {
++            switch indexPath.section {
++            case 0: $0.appearance.style = NGStyle.allCases[indexPath.row]
++            case 1: $0.appearance.font = NGFont.allCases[indexPath.row]
++            default: $0.appearance.accent = NGAccent.allCases[indexPath.row]
++            }
++        }
++        navigationController?.view.tintColor = NGStore.shared.read(account).appearance.accent.color
++        tableView.reloadData()
++    }
++}
+diff --git a/submodules/NesquikGramMod/Sources/Weather.swift b/submodules/NesquikGramMod/Sources/Weather.swift
+new file mode 100644
+index 0000000..e268d53
+--- /dev/null
++++ b/submodules/NesquikGramMod/Sources/Weather.swift
+@@ -0,0 +1,225 @@
++import UIKit
++import QuartzCore
++
++/// One non-interactive layer on the existing application window. Restrict its
++/// area with real controller lifetimes; a cancelled back gesture leaves it intact.
++public final class NGWeatherView: UIView {
++    private static weak var current: NGWeatherView?
++    private var scopes: [Scope] = []
++    private var emitter: CAEmitterLayer?
++    private let lightning = CALayer()
++    private var flash: Timer?
++    private var last: State?
++
++    private struct Scope {
++        weak var owner: UIViewController?
++        let area: NGArea
++    }
++    private struct State: Equatable {
++        var mode: NGWeather
++        var strength: CGFloat
++        var speed: CGFloat
++        var lowPower: Bool
++        var quiet: Bool
++        var size: CGSize
++    }
++
++    public static func install(in window: UIWindow) {
++        if current?.superview === window { return }
++        current?.removeFromSuperview()
++        let overlay = NGWeatherView(frame: window.bounds)
++        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        window.addSubview(overlay)
++        current = overlay
++        overlay.refresh()
++    }
++
++    public static func enter(_ area: NGArea, owner: UIViewController) {
++        guard let overlay = current else { return }
++        overlay.scopes.removeAll { $0.owner == nil || $0.owner === owner }
++        overlay.scopes.append(Scope(owner: owner, area: area))
++        overlay.refresh()
++    }
++
++    public static func leave(_ owner: UIViewController) {
++        guard let overlay = current else { return }
++        overlay.scopes.removeAll { $0.owner == nil || $0.owner === owner }
++        overlay.refresh()
++    }
++
++    private override init(frame: CGRect) {
++        super.init(frame: frame)
++        backgroundColor = .clear
++        isUserInteractionEnabled = false
++        accessibilityElementsHidden = true
++        isOpaque = false
++        clipsToBounds = true
++        layer.zPosition = 800
++        lightning.backgroundColor = UIColor(red: 0.79, green: 0.86, blue: 1.0, alpha: 1.0).cgColor
++        lightning.opacity = 0
++        layer.addSublayer(lightning)
++        for event in [NGStore.appearanceChanged, NSNotification.Name.NSProcessInfoPowerStateDidChange,
++                      UIApplication.didBecomeActiveNotification, UIAccessibility.reduceMotionStatusDidChangeNotification] {
++            NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: event, object: nil)
++        }
++        NotificationCenter.default.addObserver(self, selector: #selector(pause), name: UIApplication.willResignActiveNotification, object: nil)
++    }
++
++    required init?(coder: NSCoder) { return nil }
++
++    deinit {
++        flash?.invalidate()
++        NotificationCenter.default.removeObserver(self)
++    }
++
++    public override func layoutSubviews() {
++        super.layoutSubviews()
++        lightning.frame = bounds
++        refresh()
++    }
++
++    @objc private func pause() {
++        flash?.invalidate()
++        flash = nil
++        lightning.removeAllAnimations()
++        emitter?.removeFromSuperlayer()
++        emitter = nil
++        last = nil
++    }
++
++    @objc private func refresh() {
++        if !Thread.isMainThread {
++            DispatchQueue.main.async { [weak self] in self?.refresh() }
++            return
++        }
++        let appearance = NGStore.shared.appearance
++        scopes.removeAll { $0.owner == nil }
++        guard UIApplication.shared.applicationState == .active, !bounds.isEmpty,
++              appearance.weather != .off, appearance.density > 0,
++              appearance.area == .everywhere || scopes.last?.area == appearance.area else {
++            pause()
++            return
++        }
++        let low = ProcessInfo.processInfo.isLowPowerModeEnabled
++        let quiet = UIAccessibility.isReduceMotionEnabled
++        let scale = appearance.powerScale(lowPower: low, reducedMotion: quiet)
++        let state = State(mode: appearance.weather, strength: CGFloat(appearance.density) * CGFloat(scale) / 100,
++                          speed: (0.50 + CGFloat(appearance.speed) * 0.014) * (quiet ? 0.72 : 1.0),
++                          lowPower: low, quiet: quiet, size: bounds.size)
++        if last == state { return }
++        if let old = last, old.mode == state.mode, old.lowPower == low, old.quiet == quiet,
++           old.size == state.size, let emitter {
++            emitter.birthRate = Float(state.strength)
++            emitter.speed = 1.0
++            // Adjust velocity without changing the layer's time base or resetting existing particles.
++            emitter.velocity = Float(state.speed)
++            last = state
++            return
++        }
++        pause()
++        last = state
++        let layer = CAEmitterLayer()
++        layer.frame = bounds
++        layer.emitterShape = .line
++        layer.emitterMode = .surface
++        layer.emitterPosition = CGPoint(x: bounds.midX, y: -16)
++        layer.emitterSize = CGSize(width: bounds.width + 124, height: 1)
++        layer.birthRate = Float(state.strength)
++        layer.velocity = Float(state.speed)
++        layer.seed = UInt32.random(in: 1 ... UInt32.max)
++        let colors: [UIColor]
++        switch state.mode {
++        case .snow: colors = [.white, UIColor(red: 0.85, green: 0.92, blue: 1, alpha: 1)]
++        case .rain, .storm: colors = [UIColor(red: 0.68, green: 0.81, blue: 1, alpha: 0.68)]
++        case .autumn: colors = [.systemOrange, .systemYellow, .systemRed]
++        case .sakura: colors = [UIColor(red: 1.0, green: 0.61, blue: 0.73, alpha: 1.0), UIColor(red: 1, green: 0.84, blue: 0.89, alpha: 1)]
++        case .off: return
++        }
++        let drops = state.mode == .rain || state.mode == .storm
++        let snow = state.mode == .snow
++        let count: CGFloat = drops ? 78 : (snow ? 22 : 8)
++        let widthFactor = min(bounds.width / 390, 2.0)
++        layer.emitterCells = colors.enumerated().map { index, color in
++            let cell = CAEmitterCell()
++            cell.contents = Self.texture(state.mode, color: color)
++            cell.contentsScale = 2
++            cell.birthRate = Float(count * widthFactor / CGFloat(colors.count))
++            cell.lifetime = Float((bounds.height + 80) / (drops ? 305 : 26) + 1)
++            cell.velocity = drops ? 620 : (snow ? 65 : 56)
++            cell.velocityRange = drops ? 110 : 17
++            cell.emissionLongitude = .pi / 2 + (drops ? 0.13 : (index % 2 == 0 ? 0.14 : -0.08))
++            cell.emissionRange = drops ? 0.035 : 0.38
++            cell.yAcceleration = drops ? 110 : 2.5
++            cell.xAcceleration = drops ? -16 : (index == 0 ? -1.5 : 1.7)
++            cell.scale = drops ? 0.9 : 0.73
++            cell.scaleRange = drops ? 0.25 : 0.32
++            cell.alphaRange = 0.2
++            cell.color = UIColor.white.withAlphaComponent(drops ? 0.42 : 0.57).cgColor
++            cell.spin = drops || snow || quiet ? 0 : (index == 0 ? 1.32 : -0.85)
++            cell.spinRange = drops || quiet ? 0 : 1.12
++            cell.alphaSpeed = drops ? -0.025 : -0.009
++            return cell
++        }
++        self.layer.insertSublayer(layer, below: lightning)
++        emitter = layer
++        if state.mode == .storm && !low && !quiet {
++            scheduleFlash()
++        }
++    }
++
++    private func scheduleFlash() {
++        flash?.invalidate()
++        flash = Timer.scheduledTimer(withTimeInterval: Double.random(in: 13 ... 31), repeats: false) { [weak self] _ in
++            guard let self, self.last?.mode == .storm, !UIAccessibility.isReduceMotionEnabled,
++                  !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
++            let pulse = CAKeyframeAnimation(keyPath: "opacity")
++            pulse.values = [0, 0.075, 0.035, 0]
++            pulse.keyTimes = [0, 0.26, 0.56, 1]
++            pulse.duration = 0.68
++            self.lightning.add(pulse, forKey: "softFlash")
++            self.scheduleFlash()
++        }
++    }
++
++    private static func texture(_ mode: NGWeather, color: UIColor) -> CGImage? {
++        let format = UIGraphicsImageRendererFormat()
++        format.scale = 2
++        format.opaque = false
++        let size = CGSize(width: 18, height: 22)
++        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
++            color.setFill()
++            color.setStroke()
++            let path = UIBezierPath()
++            switch mode {
++            case .snow:
++                UIBezierPath(ovalIn: CGRect(x: 6.5, y: 8.5, width: 5, height: 5)).fill()
++            case .rain, .storm:
++                path.move(to: CGPoint(x: 10, y: 2))
++                path.addLine(to: CGPoint(x: 8, y: 20))
++                path.lineWidth = 0.85
++                path.lineCapStyle = .round
++                path.stroke()
++            case .autumn:
++                path.move(to: CGPoint(x: 3, y: 18))
++                path.addQuadCurve(to: CGPoint(x: 15, y: 3), controlPoint: CGPoint(x: 0, y: 6))
++                path.addQuadCurve(to: CGPoint(x: 3, y: 18), controlPoint: CGPoint(x: 17, y: 16))
++                path.fill()
++                UIColor.brown.withAlphaComponent(0.52).setStroke()
++                let vein = UIBezierPath()
++                vein.move(to: CGPoint(x: 1, y: 20))
++                vein.addLine(to: CGPoint(x: 13, y: 6))
++                vein.lineWidth = 0.9
++                vein.stroke()
++            case .sakura:
++                path.move(to: CGPoint(x: 4, y: 17))
++                path.addCurve(to: CGPoint(x: 13, y: 5), controlPoint1: CGPoint(x: 0, y: 9), controlPoint2: CGPoint(x: 8, y: 0))
++                path.addLine(to: CGPoint(x: 11.6, y: 7))
++                path.addLine(to: CGPoint(x: 14.5, y: 6.5))
++                path.addCurve(to: CGPoint(x: 4, y: 17), controlPoint1: CGPoint(x: 17, y: 13), controlPoint2: CGPoint(x: 9, y: 18))
++                path.fill()
++            case .off:
++                break
++            }
++        }.cgImage
++    }
++}
+diff --git a/submodules/TelegramPresentationData/BUILD b/submodules/TelegramPresentationData/BUILD
+index a42ce0f..f44712c 100644
+--- a/submodules/TelegramPresentationData/BUILD
++++ b/submodules/TelegramPresentationData/BUILD
+@@ -12,6 +12,7 @@ swift_library(
+         "-warnings-as-errors",
+     ],
+     deps = [
++        "//submodules/NesquikGramMod",
+         "//submodules/TelegramCore:TelegramCore",
+         "//submodules/Postbox:Postbox",
+         "//submodules/Display:Display",
+diff --git a/submodules/TelegramPresentationData/Sources/PresentationData.swift b/submodules/TelegramPresentationData/Sources/PresentationData.swift
+index 48fb69e..72d5ce0 100644
+--- a/submodules/TelegramPresentationData/Sources/PresentationData.swift
++++ b/submodules/TelegramPresentationData/Sources/PresentationData.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import UIKit
++import NesquikGramMod
+ import SwiftSignalKit
+ import Postbox
+ import TelegramCore
+@@ -755,9 +756,22 @@ public func chatServiceBackgroundColor(wallpaper: TelegramWallpaper, mediaBox: M
+     }
+ }
+ 
++private func ngAppearanceUpdates() -> Signal<NGAppearance, NoError> {
++    return Signal { subscriber in
++        let token = NGObservation(NGStore.appearanceChanged) { _ in
++            subscriber.putNext(NGStore.shared.appearance)
++        }
++        subscriber.putNext(NGStore.shared.appearance)
++        return ActionDisposable { withExtendedLifetime(token) {} }
++    } |> distinctUntilChanged(isEqual: { lhs, rhs in
++        lhs.font == rhs.font && lhs.accent == rhs.accent
++    })
++}
++
+ public func updatedPresentationData(accountManager: AccountManager<TelegramAccountManagerTypes>, applicationInForeground: Signal<Bool, NoError>, systemUserInterfaceStyle: Signal<WindowUserInterfaceStyle, NoError>) -> Signal<PresentationData, NoError> {
+-    return combineLatest(accountManager.sharedData(keys: [SharedDataKeys.localizationSettings, ApplicationSpecificSharedDataKeys.presentationThemeSettings, ApplicationSpecificSharedDataKeys.contactSynchronizationSettings]), systemUserInterfaceStyle)
+-    |> mapToSignal { sharedData, systemUserInterfaceStyle -> Signal<PresentationData, NoError> in
++    return combineLatest(accountManager.sharedData(keys: [SharedDataKeys.localizationSettings, ApplicationSpecificSharedDataKeys.presentationThemeSettings, ApplicationSpecificSharedDataKeys.contactSynchronizationSettings]), systemUserInterfaceStyle, ngAppearanceUpdates())
++    |> mapToSignal { sharedData, systemUserInterfaceStyle, ngAppearance -> Signal<PresentationData, NoError> in
++        let ngAccent: UIColor? = ngAppearance.accent == .telegram ? nil : ngAppearance.accent.color
+         let themeSettings: PresentationThemeSettings
+         if let current = sharedData.entries[ApplicationSpecificSharedDataKeys.presentationThemeSettings]?.get(PresentationThemeSettings.self) {
+             themeSettings = current
+@@ -793,7 +807,7 @@ public func updatedPresentationData(accountManager: AccountManager<TelegramAccou
+         if let themeSpecificWallpaper = themeSpecificWallpaper {
+             currentWallpaper = themeSpecificWallpaper
+         } else {
+-            let theme = makePresentationTheme(mediaBox: accountManager.mediaBox, themeReference: themeSettings.theme, accentColor: currentColors?.color, bubbleColors: currentColors?.customBubbleColors ?? [], wallpaper: currentColors?.wallpaper, baseColor: currentColors?.baseColor) ?? defaultPresentationTheme
++            let theme = makePresentationTheme(mediaBox: accountManager.mediaBox, themeReference: themeSettings.theme, accentColor: ngAccent ?? currentColors?.color, bubbleColors: currentColors?.customBubbleColors ?? [], wallpaper: currentColors?.wallpaper, baseColor: currentColors?.baseColor) ?? defaultPresentationTheme
+             currentWallpaper = theme.chat.defaultWallpaper
+         }
+         
+@@ -847,7 +861,7 @@ public func updatedPresentationData(accountManager: AccountManager<TelegramAccou
+                             effectiveColors = nil
+                         }
+                         
+-                        let themeValue = makePresentationTheme(mediaBox: accountManager.mediaBox, themeReference: effectiveTheme, baseTheme: preferredBaseTheme, accentColor: effectiveColors?.colorFor(baseTheme: preferredBaseTheme ?? .day), bubbleColors: effectiveColors?.customBubbleColors ?? [], wallpaper: effectiveColors?.wallpaper, baseColor: effectiveColors?.baseColor, serviceBackgroundColor: serviceBackgroundColor) ?? defaultPresentationTheme
++                        let themeValue = makePresentationTheme(mediaBox: accountManager.mediaBox, themeReference: effectiveTheme, baseTheme: preferredBaseTheme, accentColor: ngAccent ?? effectiveColors?.colorFor(baseTheme: preferredBaseTheme ?? .day), bubbleColors: effectiveColors?.customBubbleColors ?? [], wallpaper: effectiveColors?.wallpaper, baseColor: effectiveColors?.baseColor, serviceBackgroundColor: serviceBackgroundColor) ?? defaultPresentationTheme
+                         
+                         if autoNightModeTriggered && !switchedToNightModeWallpaper {
+                             switch effectiveChatWallpaper {
+diff --git a/submodules/TelegramUI/Components/Gifts/GiftOptionsScreen/BUILD b/submodules/TelegramUI/Components/Gifts/GiftOptionsScreen/BUILD
+index 1820be6..a2280ac 100644
+--- a/submodules/TelegramUI/Components/Gifts/GiftOptionsScreen/BUILD
++++ b/submodules/TelegramUI/Components/Gifts/GiftOptionsScreen/BUILD
+@@ -10,6 +10,7 @@ swift_library(
+         "-warnings-as-errors",
+     ],
+     deps = [
++        "//submodules/NesquikGramMod",
+         "//submodules/AsyncDisplayKit",
+         "//submodules/Display",
+         "//submodules/TelegramCore",
+diff --git a/submodules/TelegramUI/Components/Gifts/GiftOptionsScreen/Sources/GiftOptionsScreen.swift b/submodules/TelegramUI/Components/Gifts/GiftOptionsScreen/Sources/GiftOptionsScreen.swift
+index 8926a20..3a9662e 100644
+--- a/submodules/TelegramUI/Components/Gifts/GiftOptionsScreen/Sources/GiftOptionsScreen.swift
++++ b/submodules/TelegramUI/Components/Gifts/GiftOptionsScreen/Sources/GiftOptionsScreen.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import UIKit
++import NesquikGramMod
+ import Display
+ import AsyncDisplayKit
+ import SwiftSignalKit
+@@ -1331,7 +1332,7 @@ final class GiftOptionsScreenComponent: Component {
+                 containerSize: availableSize
+             )
+             
+-            let formattedBalance = formatStarsAmountText(self.starsState?.balance ?? StarsAmount.zero, dateTimeFormat: environment.dateTimeFormat)
++            let formattedBalance = NGStore.shared.read(component.context.account.id.int64).stars.map(NGNumber.grouped) ?? formatStarsAmountText(self.starsState?.balance ?? StarsAmount.zero, dateTimeFormat: environment.dateTimeFormat)
+             let smallLabelFont = Font.regular(11.0)
+             let labelFont = Font.semibold(14.0)
+             let balanceText = tonAmountAttributedString(formattedBalance, integralFont: labelFont, fractionalFont: smallLabelFont, color: theme.actionSheet.primaryTextColor, decimalSeparator: environment.dateTimeFormat.decimalSeparator)
+diff --git a/submodules/TelegramUI/Components/GlassBackgroundComponent/BUILD b/submodules/TelegramUI/Components/GlassBackgroundComponent/BUILD
+index 84263c7..2c7f965 100644
+--- a/submodules/TelegramUI/Components/GlassBackgroundComponent/BUILD
++++ b/submodules/TelegramUI/Components/GlassBackgroundComponent/BUILD
+@@ -12,6 +12,7 @@ swift_library(
+         "-warnings-as-errors",
+     ],
+     deps = [
++        "//submodules/NesquikGramMod",
+         "//submodules/Display",
+         "//submodules/ComponentFlow",
+         "//submodules/Components/ComponentDisplayAdapters",
+diff --git a/submodules/TelegramUI/Components/GlassBackgroundComponent/Sources/GlassBackgroundComponent.swift b/submodules/TelegramUI/Components/GlassBackgroundComponent/Sources/GlassBackgroundComponent.swift
+index 5ebf351..0360815 100644
+--- a/submodules/TelegramUI/Components/GlassBackgroundComponent/Sources/GlassBackgroundComponent.swift
++++ b/submodules/TelegramUI/Components/GlassBackgroundComponent/Sources/GlassBackgroundComponent.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import UIKit
++import NesquikGramMod
+ import Display
+ import ComponentFlow
+ import ComponentDisplayAdapters
+@@ -648,6 +649,15 @@ public class GlassBackgroundView: UIView {
+     }
+     
+     public private(set) var params: Params?
++    private var ngGlass: NGAppearance?
++    private var ngGlassSize: CGSize = .zero
++    private var ngObserver: NGObservation?
++    private func ngRefreshGlass() {
++        guard let p = self.params else { return }
++        let current = NGStore.shared.appearance
++        if let last = self.ngGlass, last.style == current.style && last.blur == current.blur && last.transparency == current.transparency { return }
++        self.update(size: self.ngGlassSize, shape: p.shape, isDark: p.isDark, tintColor: p.tintColor, isInteractive: p.isInteractive, isVisible: p.isVisible, transition: .immediate)
++    }
+     /// The shape the legacy shadow image was drawn for (the clamped radii for a custom one).
+     private var shadowImageShape: Shape?
+ 
+@@ -807,6 +817,11 @@ public class GlassBackgroundView: UIView {
+ 
+     func update(size: CGSize, shape: Shape, isDark: Bool, tintColor: TintColor, isInteractive: Bool = false, isVisible: Bool = true, transition: ComponentTransition) {
+         
++        let ng = NGStore.shared.appearance
++        let changed = self.ngGlass?.style != ng.style || self.ngGlass?.blur != ng.blur || self.ngGlass?.transparency != ng.transparency
++        self.ngGlass = ng
++        self.ngGlassSize = size
++        if changed { self.applyNativeBlurRadius() }
+         if let glassHighlightRecognizer = self.glassHighlightRecognizer {
+             glassHighlightRecognizer.isEnabled = isInteractive
+         }
+@@ -900,7 +915,7 @@ public class GlassBackgroundView: UIView {
+         }
+         
+         let params = Params(shape: shape, isDark: isDark, tintColor: tintColor, isInteractive: isInteractive, isVisible: isVisible)
+-        if self.params != params {
++        if self.params != params || changed {
+             self.params = params
+             
+             if let shadowView = self.shadowView {
+@@ -948,11 +963,12 @@ public class GlassBackgroundView: UIView {
+                         borderWidthFactor = 1.0
+                     }
+                 }
++                let ngFill = ng.materialTint(fillColor, dark: isDark) ?? fillColor
+                 switch shape {
+                 case let .roundedRect(cornerRadius):
+-                    foregroundView.image = GlassBackgroundView.generateLegacyGlassImage(size: CGSize(width: cornerRadius * 2.0, height: cornerRadius * 2.0), inset: shadowInset, borderWidthFactor: borderWidthFactor, isDark: isDark, fillColor: fillColor)
++                    foregroundView.image = GlassBackgroundView.generateLegacyGlassImage(size: CGSize(width: cornerRadius * 2.0, height: cornerRadius * 2.0), inset: shadowInset, borderWidthFactor: borderWidthFactor, isDark: isDark, fillColor: ngFill)
+                 case let .customRoundedRect(cornerRadii):
+-                    foregroundView.image = GlassBackgroundView.generateLegacyGlassImage(cornerRadii: GlassBackgroundView.clampedCornerRadii(size: size, cornerRadii: cornerRadii), inset: shadowInset, borderWidthFactor: borderWidthFactor, isDark: isDark, fillColor: fillColor)
++                    foregroundView.image = GlassBackgroundView.generateLegacyGlassImage(cornerRadii: GlassBackgroundView.clampedCornerRadii(size: size, cornerRadii: cornerRadii), inset: shadowInset, borderWidthFactor: borderWidthFactor, isDark: isDark, fillColor: ngFill)
+                 }
+                 #if DEBUG
+                 //foregroundView.image = nil
+@@ -965,8 +981,9 @@ public class GlassBackgroundView: UIView {
+                         
+                         if isVisible {
+                             let nativeTint = tintColor.nativeEffect(isDark: isDark)
+-                            let glassEffectValue = UIGlassEffect(style: nativeTint.isClear ? .clear : .regular)
+-                            glassEffectValue.tintColor = nativeTint.color
++                            let clear = ng.style == .system ? nativeTint.isClear : (ng.style == .glass && ng.transparency >= 60)
++                            let glassEffectValue = UIGlassEffect(style: clear ? .clear : .regular)
++                            glassEffectValue.tintColor = ng.materialTint(nativeTint.color, dark: isDark)
+                             glassEffectValue.isInteractive = isInteractive
+                             glassEffect = glassEffectValue
+                         }
+@@ -1024,13 +1041,16 @@ public class GlassBackgroundView: UIView {
+     
+     override public func willMove(toWindow newWindow: UIWindow?) {
+         super.willMove(toWindow: newWindow)
++        self.ngObserver = newWindow == nil ? nil : NGObservation(NGStore.appearanceChanged) { [weak self] _ in self?.ngRefreshGlass() }
++        if newWindow != nil { self.ngRefreshGlass() }
+     }
+ 
+     private func applyNativeBlurRadius() {
+         guard let nativeParamsView = self.nativeParamsView else {
+             return
+         }
+-        let radius = Double(self.nativeBlurRadius ?? 0.0)
++        let config = NGStore.shared.appearance
++        let radius = config.style == .system ? Double(self.nativeBlurRadius ?? 0.0) : max(0.01, Double(config.blur) * 0.36)
+         if radius == 0.0 && nativeParamsView.glassBlurRadius == 0.0 {
+             return
+         }
+@@ -1050,6 +1070,7 @@ public class GlassBackgroundView: UIView {
+ }
+ 
+ public final class GlassBackgroundContainerView: UIView {
++    private var ngObserver: NGObservation?
+     private final class ContentView: UIView {
+     }
+     
+@@ -1196,7 +1217,8 @@ public final class GlassBackgroundContainerView: UIView {
+         guard let nativeParamsView = self.nativeParamsView else {
+             return
+         }
+-        let radius = Double(self.nativeBlurRadius ?? 0.0)
++        let config = NGStore.shared.appearance
++        let radius = config.style == .system ? Double(self.nativeBlurRadius ?? 0.0) : max(0.01, Double(config.blur) * 0.36)
+         if radius == 0.0 && nativeParamsView.glassBlurRadius == 0.0 {
+             return
+         }
+@@ -1238,6 +1260,8 @@ public final class GlassBackgroundContainerView: UIView {
+ 
+     override public func willMove(toWindow newWindow: UIWindow?) {
+         super.willMove(toWindow: newWindow)
++        self.ngObserver = newWindow == nil ? nil : NGObservation(NGStore.appearanceChanged) { [weak self] _ in self?.applyNativeBlurRadius() }
++        if newWindow != nil { self.applyNativeBlurRadius() }
+     }
+ }
+ 
+diff --git a/submodules/TelegramUI/Components/GlassBackgroundComponent/Sources/LegacyGlassView.swift b/submodules/TelegramUI/Components/GlassBackgroundComponent/Sources/LegacyGlassView.swift
+index 7b5261d..df214f8 100644
+--- a/submodules/TelegramUI/Components/GlassBackgroundComponent/Sources/LegacyGlassView.swift
++++ b/submodules/TelegramUI/Components/GlassBackgroundComponent/Sources/LegacyGlassView.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import UIKit
++import NesquikGramMod
+ import Display
+ import ComponentFlow
+ import MeshTransform
+@@ -99,6 +100,7 @@ final class LegacyGlassView: UIView {
+     }
+     
+     private var params: Params?
++    private var ngBlur: Int?
+     private var maskLayer: CAShapeLayer?
+     
+     private let backdropLayer: CALayer?
+@@ -133,7 +135,11 @@ final class LegacyGlassView: UIView {
+     func update(size: CGSize, shape: GlassBackgroundView.Shape, style: Style, transition: ComponentTransition) {
+         let params = Params(size: size, shape: shape, style: style)
+         let previousParams = self.params
+-        if self.params == params {
++        let appearance = NGStore.shared.appearance
++        let blur: Int? = appearance.style == .system ? nil : appearance.blur
++        let blurChanged = blur != self.ngBlur
++        self.ngBlur = blur
++        if self.params == params && !blurChanged {
+             return
+         }
+         self.params = params
+@@ -142,7 +148,7 @@ final class LegacyGlassView: UIView {
+             return
+         }
+         
+-        if previousParams?.style != style {
++        if previousParams?.style != style || blurChanged {
+             if let blurFilter = CALayer.blur(), let colorMatrixFilter = CALayer.colorMatrix() {
+                 switch style {
+                 case .clear:
+@@ -155,6 +161,7 @@ final class LegacyGlassView: UIView {
+                     blurFilter.setValue(2.0 as NSNumber, forKey: "inputRadius")
+                 }
+                 
++                if let blur { blurFilter.setValue(NSNumber(value: Double(blur) * 0.3), forKey: "inputRadius") }
+                 var matrix: [Float32] = [
+                     2.6705, -1.1087999, -0.1117, 0.0, 0.049999997,
+                     -0.3295, 1.8914, -0.111899994, 0.0, 0.049999997,
+diff --git a/submodules/TelegramUI/Components/Stars/StarsTransactionsScreen/BUILD b/submodules/TelegramUI/Components/Stars/StarsTransactionsScreen/BUILD
+index 53a80f3..bcd692c 100644
+--- a/submodules/TelegramUI/Components/Stars/StarsTransactionsScreen/BUILD
++++ b/submodules/TelegramUI/Components/Stars/StarsTransactionsScreen/BUILD
+@@ -10,6 +10,7 @@ swift_library(
+         "-warnings-as-errors",
+     ],
+     deps = [
++        "//submodules/NesquikGramMod",
+         "//submodules/AsyncDisplayKit",
+         "//submodules/Display",
+         "//submodules/TelegramCore",
+diff --git a/submodules/TelegramUI/Components/Stars/StarsTransactionsScreen/Sources/StarsTransactionsScreen.swift b/submodules/TelegramUI/Components/Stars/StarsTransactionsScreen/Sources/StarsTransactionsScreen.swift
+index 8bc9fd9..2ae41a3 100644
+--- a/submodules/TelegramUI/Components/Stars/StarsTransactionsScreen/Sources/StarsTransactionsScreen.swift
++++ b/submodules/TelegramUI/Components/Stars/StarsTransactionsScreen/Sources/StarsTransactionsScreen.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import UIKit
++import NesquikGramMod
+ import Display
+ import AsyncDisplayKit
+ import ComponentFlow
+@@ -606,11 +607,12 @@ final class StarsTransactionsScreenComponent: Component {
+                 containerSize: CGSize(width: 120.0, height: 100.0)
+             )
+             
++            let ngStars = component.starsContext.ton ? nil : NGStore.shared.read(component.context.account.id.int64).stars
+             let formattedBalance: String
+             if component.starsContext.ton {
+                 formattedBalance = formatTonAmountText(self.starsState?.balance.value ?? 0, dateTimeFormat: environment.dateTimeFormat)
+             } else {
+-                formattedBalance = formatStarsAmountText(self.starsState?.balance ?? StarsAmount.zero, dateTimeFormat: environment.dateTimeFormat)
++                formattedBalance = ngStars.map(NGNumber.grouped) ?? formatStarsAmountText(self.starsState?.balance ?? StarsAmount.zero, dateTimeFormat: environment.dateTimeFormat)
+             }
+             let smallLabelFont = Font.regular(11.0)
+             let labelFont = Font.semibold(14.0)
+@@ -777,7 +779,7 @@ final class StarsTransactionsScreenComponent: Component {
+                             theme: environment.theme,
+                             strings: environment.strings,
+                             dateTimeFormat: environment.dateTimeFormat,
+-                            count: self.starsState?.balance ?? StarsAmount.zero,
++                            count: ngStars.map { StarsAmount(value: $0, nanos: 0) } ?? self.starsState?.balance ?? StarsAmount.zero,
+                             currency: component.starsContext.ton ? .ton : .stars,
+                             rate: component.starsContext.ton ? self.revenueState?.usdRate : nil,
+                             actionTitle: component.starsContext.ton ? environment.strings.Ton_Withdraw : (withdrawAvailable ? environment.strings.Stars_Intro_BuyShort : environment.strings.Stars_Intro_Buy),
+diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
+index dd26e80..f7459a8 100644
+--- a/submodules/TelegramUI/Sources/AppDelegate.swift
++++ b/submodules/TelegramUI/Sources/AppDelegate.swift
+@@ -1928,6 +1928,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+ 
+         self.mainWindow?.updateDeviceMetrics()
+         self.window?.makeKeyAndVisible()
++        if let window = self.window { NGWeatherView.install(in: window) }
+ 
+         for context in connectionOptions.urlContexts {
+             let url = context.url
+diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
+index 51ea8df..bc6baaf 100644
+--- a/submodules/TelegramUI/Sources/ChatController.swift
++++ b/submodules/TelegramUI/Sources/ChatController.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import UIKit
++import NesquikGramMod
+ import Postbox
+ import SwiftSignalKit
+ import Display
+@@ -7761,6 +7762,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+ 
+     override public func viewDidAppear(_ animated: Bool) {
+         super.viewDidAppear(animated)
++        NGWeatherView.enter(.chat, owner: self)
+         self.forwardSideListAppearance(.didAppear, animated: animated)
+         self.prewarmSideListPanel()
+         // The chat's unread counters are on screen again: asked again if it was away.
+@@ -8212,6 +8214,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+     
+     override public func viewDidDisappear(_ animated: Bool) {
+         super.viewDidDisappear(animated)
++        NGWeatherView.leave(self)
+         self.forwardSideListAppearance(.didDisappear, animated: animated)
+         self.chatDisplayNode.companionIsVisible = false
+         // Covered by another screen or popped: its unread counters are not on screen.
