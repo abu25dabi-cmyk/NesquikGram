@@ -1,4 +1,5 @@
 import UIKit
+import NesquikGramMod
 
 @objc(SceneDelegate) final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
@@ -33,6 +34,21 @@ import UIKit
             }
         }
         #endif
+        if appDelegate.needsLocalSetup {
+            let setup = UIWindow(windowScene: windowScene)
+            setup.rootViewController = NGSetupController { [weak self, weak windowScene, weak appDelegate, weak setup] keys in
+                guard let self, let appDelegate, let windowScene, appDelegate.needsLocalSetup else { return }
+                guard appDelegate.startTelegram(UIApplication.shared, launchOptions: nil, keys: keys, deferred: true) else { return }
+                self.isPrimaryScene = true
+                appDelegate.attach(scene: windowScene, connectionOptions: connectionOptions)
+                self.window = appDelegate.window
+                setup?.isHidden = true
+                setup?.rootViewController = nil
+            }
+            self.window = setup
+            setup.makeKeyAndVisible()
+            return
+        }
         self.isPrimaryScene = true
         appDelegate.attach(scene: windowScene, connectionOptions: connectionOptions)
         self.window = appDelegate.window

@@ -30,12 +30,13 @@ public final class PasscodeEnvironment: @unchecked Sendable {
     private var configuration: PasscodeConfiguration?
     private var resolvePrivateAccessGroup: (() -> String?)?
     private var resolvedPrivateAccessGroup: String?
+    private var singleAppContainer = false
 
     init() {
         
     }
 
-    public func configure(_ configuration: PasscodeConfiguration, privateAccessGroup: (() -> String?)? = nil) throws {
+    public func configure(_ configuration: PasscodeConfiguration, singleAppContainer: Bool = false, privateAccessGroup: (() -> String?)? = nil) throws {
         self.mutex.lock()
         defer { self.mutex.unlock() }
         #if os(macOS)
@@ -53,6 +54,7 @@ public final class PasscodeEnvironment: @unchecked Sendable {
         }
         guard configuration.processRole != .mainApp || privateAccessGroup != nil else { throw PasscodeError.unavailable }
         self.configuration = configuration
+        self.singleAppContainer = singleAppContainer && configuration.processRole == .mainApp
         self.resolvePrivateAccessGroup = privateAccessGroup
     }
 
@@ -71,6 +73,10 @@ public final class PasscodeEnvironment: @unchecked Sendable {
 
     public func sharedAccessGroup() throws -> String {
         self.mutex.lock()
+        if self.singleAppContainer {
+            self.mutex.unlock()
+            return try self.privateAccessGroup()
+        }
         defer { self.mutex.unlock() }
         guard let configuration = self.configuration else { throw PasscodeError.unavailable }
         return configuration.appGroupIdentifier
