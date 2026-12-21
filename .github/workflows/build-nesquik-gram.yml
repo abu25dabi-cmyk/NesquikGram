@@ -71,7 +71,7 @@ jobs:
   inspect:
     if: inputs.task != 'import' && github.actor == github.repository_owner && github.ref == 'refs/heads/master'
     runs-on: ${{ (inputs.inspector == 'macos-26-intel' || inputs.inspector == 'intel-build') && 'macos-26-intel' || (inputs.inspector == 'xcode-27' && 'xcode-27' || 'macos-latest') }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     outputs:
       runner: ${{ steps.sdk.outputs.runner }}
     steps:
@@ -177,6 +177,21 @@ jobs:
           done
           git submodule status
           df -h .
+      - name: Check space for the Bazel action cache
+        if: inputs.task == 'ipa'
+        run: |
+          if [[ "$(df -Pk . | tail -1 | awk '{print $4}')" -ge 26000000 ]]; then
+            echo "NG_DISK_CACHE=$HOME/.ng-actions" >> "$GITHUB_ENV"
+          fi
+      - name: Restore compiled dependencies
+        if: env.NG_DISK_CACHE != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: objects
+        with:
+          path: ~/.ng-actions
+          key: ng-compile-v1-${{ runner.arch }}-${{ hashFiles('versions.json','MODULE.bazel*') }}-${{ github.run_id }}
+          restore-keys: |
+            ng-compile-v1-${{ runner.arch }}-${{ hashFiles('versions.json','MODULE.bazel*') }}-
       - name: Configure an unsigned single-app arm64 build
         run: |
           set -euo pipefail
@@ -252,6 +267,23 @@ jobs:
             ~/.ng-deps
             build-input/bazel-*-darwin-*
           key: ${{ steps.deps.outputs.cache-primary-key }}
+      - name: Measure Bazel cache
+        id: measure
+        if: always() && !cancelled() && env.NG_DISK_CACHE != ''
+        run: |
+          if [[ -d "$NG_DISK_CACHE" ]]; then
+            size=$(du -sk "$NG_DISK_CACHE" | cut -f1)
+            echo "Compiled cache $size KiB"
+            if [[ "$size" -gt 10000 && "$size" -lt 7200000 ]]; then
+              echo "fits=yes" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - name: Save reusable compiled dependencies
+        if: always() && !cancelled() && steps.measure.outputs.fits == 'yes' && steps.objects.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.ng-actions
+          key: ${{ steps.objects.outputs.cache-primary-key }}
       - name: Verify app identity and iPhone architecture
         if: inputs.task == 'ipa'
         run: |
