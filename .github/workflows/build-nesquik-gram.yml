@@ -1,0 +1,217 @@
+name: Build Nesquik Gram
+run-name: Nesquik Gram · ${{ inputs.task }} · ${{ github.run_number }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Operation
+        type: choice
+        required: true
+        default: ipa
+        options: [ipa, check, toolchain, import]
+      digest:
+        description: SHA-256 of a reviewed git patch on ng-source (import only)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nesquik-${{ inputs.task }}
+  cancel-in-progress: false
+
+jobs:
+  # Transfer a reviewed change from the GitHub web uploader without a personal
+  # access token on Windows. The import job never executes the uploaded code.
+  import:
+    if: inputs.task == 'import' && github.actor == github.repository_owner && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Verify the exact file and fast-forward master
+        env:
+          DIGEST: ${{ inputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          git fetch --no-tags --depth=1 origin refs/heads/ng-source
+          git show "FETCH_HEAD:ng-$DIGEST.patch" > "$RUNNER_TEMP/reviewed.patch"
+          printf '%s  %s\n' "$DIGEST" "$RUNNER_TEMP/reviewed.patch" | sha256sum --check
+          git apply --cached --check "$RUNNER_TEMP/reviewed.patch"
+          git apply --cached "$RUNNER_TEMP/reviewed.patch"
+          python3 -I - <<'PY'
+          import subprocess
+          changes = subprocess.check_output(['git', 'diff', '--cached', '--raw', '-z']).split(b'\0')
+          for i in range(0, len(changes)-1, 2):
+              meta, path = changes[i].split(), changes[i+1].decode()
+              if meta[1] != b'100644' or meta[4] not in (b'M', b'A'):
+                  raise SystemExit('Only normal additions and edits are allowed')
+              if not (path.startswith(('submodules/NesquikGramMod/', 'submodules/TelegramUI/', 'submodules/TabBarUI/', 'submodules/Display/', 'submodules/SettingsUI/', 'submodules/BuildConfig/', 'submodules/TelegramPresentationData/', 'submodules/PasscodeCore/', 'Telegram/Telegram-iOS/', 'build-system/NesquikGram/')) or path in ('Telegram/BUILD', 'NESQUIK.md')):
+                  raise SystemExit('Unexpected path: '+path)
+              if set(path.split('/')).intersection({'.git', '.github', '..', '.'}):
+                  raise SystemExit('Unsafe path')
+          PY
+          git -c user.name='Nesquik Gram' -c user.email='nesquik-gram@users.noreply.github.com' commit -m "Apply reviewed Nesquik Gram changes ($DIGEST)"
+          git push origin HEAD:refs/heads/master
+
+  inspect:
+    if: inputs.task != 'import' && github.actor == github.repository_owner && github.ref == 'refs/heads/master'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    outputs:
+      runner: ${{ steps.sdk.outputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            submodules/NesquikGramMod
+            build-system/NesquikGram
+      - name: Identify the matching SDK
+        id: sdk
+        run: |
+          set -eu
+          VER=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
+          df -h .
+          ls -d /Applications/Xcode*.app
+          if [[ -d "/Applications/Xcode_$VER.app" ]]; then
+            echo runner=macos-latest >> "$GITHUB_OUTPUT"
+          elif [[ "$VER" == 27.* ]]; then
+            echo runner=xcode-27 >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Missing pinned Xcode $VER"; exit 1
+          fi
+      - name: Test local data and isolation
+        if: inputs.task != 'toolchain'
+        run: |
+          set -eu
+          bash build-system/NesquikGram/test.sh
+
+  build:
+    needs: inspect
+    if: inputs.task == 'ipa' || inputs.task == 'toolchain'
+    runs-on: ${{ needs.inspect.outputs.runner }}
+    timeout-minutes: 355
+    env:
+      MODE: ${{ inputs.task }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Select pinned Xcode, verify memory and disk
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
+          sudo xcode-select --switch "/Applications/Xcode_$version.app/Contents/Developer"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          sysctl hw.ncpu hw.memsize
+          df -h .
+          [[ "$(uname -m)" == arm64 ]]
+          [[ "$(df -Pk . | tail -1 | awk '{print $4}')" -ge 11000000 ]]
+      - name: Restore dependency downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: deps
+        with:
+          path: |
+            ~/.ng-deps
+            build-input/bazel-*-darwin-arm64
+          key: ng-v2-${{ runner.arch }}-${{ hashFiles('versions.json','MODULE.bazel*') }}
+      - name: Fetch pinned submodules without history
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          git config submodule.submodules/TgVoipWebrtc/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          for n in 1 2 3; do
+            if git -c protocol.version=2 submodule update --init --recursive --depth=1 --jobs=5; then break; fi
+            if [[ "$n" = 3 ]]; then exit 1; fi
+            sleep 7
+          done
+          git submodule status
+          df -h .
+      - name: Configure an unsigned single-app arm64 build
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.ng-deps"
+          python3 - <<'PY'
+          import json, pathlib
+          cfg = dict(bundle_id="org.nesquik.gram", api_id="0", api_hash="", team_id="",
+                     is_internal_build="false", is_appstore_build="false", appstore_id="0",
+                     app_specific_url_scheme="nesquikgram", premium_iap_product_id="",
+                     enable_siri=False, enable_icloud=False)
+          pathlib.Path('ng-ci.json').write_text(json.dumps(cfg))
+          p = pathlib.Path('build-system/Make/Make.py')
+          source = p.read_text()
+          for flag in ("--apple_generate_dsym", "--output_groups=+dsyms", "--@rules_rust//rust/settings:lto=fat"):
+              key = "'" + flag + "',"
+              assert source.count(key) == 1, flag
+              source = source.replace(key, "")
+          p.write_text(source)
+          PY
+          cat >> .bazelrc <<FLAGS
+
+          startup --host_jvm_args=-Xmx2200m
+          build --jobs=3
+          build --worker_max_instances=1
+          build --repository_cache=$HOME/.ng-deps
+          build --features=disable_legacy_signing
+          build --//Telegram:disableProvisioningProfiles
+          build --//Telegram:disableExtensions
+          build --show_progress_rate_limit=15
+          FLAGS
+          if [[ "$MODE" == toolchain ]]; then
+            echo "build --nobuild" >> .bazelrc
+          fi
+      - name: Build Telegram with Bazel
+        timeout-minutes: 315
+        run: |
+          set -euo pipefail
+          python3 -u build-system/Make/Make.py --bazelUserRoot="$RUNNER_TEMP/ng-bazel" build \
+            --configurationPath=ng-ci.json --xcodeManagedCodesigning \
+            --configuration=release_arm64 --buildNumber="$((100000 + GITHUB_RUN_NUMBER))" \
+            2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Report build facts
+        if: always()
+        run: |
+          df -h .
+          du -sh "$HOME/.ng-deps" "$RUNNER_TEMP/ng-bazel" || :
+          if [[ -e "$RUNNER_TEMP/build.log" ]]; then
+            grep -iE '(^ERROR:|: error:|^FATAL:|^fatal:|error [0-9]+|^Exception:|^error:)' "$RUNNER_TEMP/build.log" | cut -c1-380 | tail -45 >> "$GITHUB_STEP_SUMMARY" || :
+          fi
+      - name: Cache dependency downloads only
+        if: always() && !cancelled() && steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.ng-deps
+            build-input/bazel-*-darwin-arm64
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+      - name: Verify app identity and iPhone architecture
+        if: inputs.task == 'ipa'
+        run: |
+          set -eu
+          python3 build-system/NesquikGram/verify_ipa.py bazel-bin/Telegram/Telegram.ipa
+          mkdir -p build/artifacts
+          cp bazel-bin/Telegram/Telegram.ipa build/artifacts/NesquikGram.ipa
+          cd build/artifacts
+          shasum -a 256 NesquikGram.ipa | tee NesquikGram.ipa.sha256
+          cat NesquikGram.ipa.sha256 >> "$GITHUB_STEP_SUMMARY"
+      - name: Save IPA for local signing
+        if: inputs.task == 'ipa'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: NesquikGram
+          path: build/artifacts/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
