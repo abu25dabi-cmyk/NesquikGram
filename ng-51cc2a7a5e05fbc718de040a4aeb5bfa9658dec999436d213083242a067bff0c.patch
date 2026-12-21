@@ -1,0 +1,2196 @@
+diff --git a/build-system/NesquikGram/VisualMain.swift b/build-system/NesquikGram/VisualMain.swift
+new file mode 100644
+index 0000000..1268b58
+--- /dev/null
++++ b/build-system/NesquikGram/VisualMain.swift
+@@ -0,0 +1,69 @@
++// An isolated simulator run of the production UI. This file is not a dependency
++// of the Telegram app. There is no Telegram account or network in this process.
++import UIKit
++
++@main
++final class VisualApp: UIResponder, UIApplicationDelegate {
++    var window: UIWindow?
++    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
++        true
++    }
++    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
++        let config = UISceneConfiguration(name: "Preview", sessionRole: session.role)
++        config.delegateClass = VisualScene.self
++        return config
++    }
++}
++
++final class VisualScene: UIResponder, UIWindowSceneDelegate {
++    var window: UIWindow?
++    private let account: Int64 = -1
++    private var updates = 0
++    private var observer: NGObservation?
++    private func signal(_ name: String) {
++        try? Data(name.utf8).write(to: URL(fileURLWithPath: NSHomeDirectory() + "/Documents/" + name), options: .atomic)
++    }
++
++    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
++        guard let scene = scene as? UIWindowScene else { return }
++        let window = UIWindow(windowScene: scene)
++        self.window = window
++        let store = NGStore.shared
++        store.activate(account)
++        observer = NGObservation { [weak self] _ in self?.updates += 1 }
++        store.update(account) {
++            $0 = NGValues()
++            $0.appearance.style = .glass
++            $0.appearance.weather = .sakura
++            $0.appearance.density = 65
++            $0.stars = 50_000
++            $0.gram = 1_250 * NGNumber.unit
++            $0.phone = NGNumber.phone("12345678")
++            $0.premium = true
++        }
++        let controller = NGSettingsController(account: account, realStars: 0) { _ in }
++        window.rootViewController = UINavigationController(rootViewController: controller)
++        window.makeKeyAndVisible()
++        NGWeatherView.install(in: window)
++        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
++            precondition(self.updates == 1 && controller.view.window === window)
++            let table = controller.tableView!
++            precondition(table.numberOfSections == 4 && !table.visibleCells.isEmpty)
++            self.signal("ready")
++            DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
++                let last = IndexPath(row: table.numberOfRows(inSection: 3) - 1, section: 3)
++                table.scrollToRow(at: last, at: .bottom, animated: true)
++            }
++            for (index, mode) in [NGWeather.snow, .rain, .storm, .autumn, .off].enumerated() {
++                DispatchQueue.main.asyncAfter(deadline: .now() + 7.5 + 2.5 * Double(index)) {
++                    store.update(self.account) { $0.appearance.weather = mode }
++                    table.reloadData()
++                    if mode == .off {
++                        precondition(self.updates == 6)
++                        self.signal("complete")
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/build-system/NesquikGram/test.sh b/build-system/NesquikGram/test.sh
+index bc51892..7252d36 100644
+--- a/build-system/NesquikGram/test.sh
++++ b/build-system/NesquikGram/test.sh
+@@ -6,7 +6,9 @@ xcrun swiftc -swift-version 5 "$module/Sources/LocalData.swift" "$module/Tests/m
+ "$out/check"
+ sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+ xcrun swiftc -typecheck -swift-version 5 -parse-as-library -module-name NesquikGramMod -target arm64-apple-ios15.0 -sdk "$sdk" "$module"/Sources/*.swift
+-if [[ -d "$module/Gifts" ]]; then
+-    xcrun swiftc -frontend -parse -target arm64-apple-ios15.0 "$module"/Gifts/*.swift
+-fi
++for group in Gifts Contacts Money; do
++    if [[ -d "$module/$group" ]]; then
++        xcrun swiftc -frontend -parse -target arm64-apple-ios15.0 "$module/$group"/*.swift
++    fi
++done
+ python3 -I build-system/NesquikGram/verify_ipa.py --self-test
+diff --git a/build-system/NesquikGram/visual.sh b/build-system/NesquikGram/visual.sh
+new file mode 100644
+index 0000000..13a86a3
+--- /dev/null
++++ b/build-system/NesquikGram/visual.sh
+@@ -0,0 +1,68 @@
++#!/bin/bash
++set -euo pipefail
++module=submodules/NesquikGramMod
++out="$RUNNER_TEMP/NG-visual"
++app="$RUNNER_TEMP/NGVisual.app"
++bundle=org.nesquik.gram.visual
++mkdir -p "$app" "$out"
++sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
++xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-ios15.0-simulator" -sdk "$sdk" \
++    "$module"/Sources/*.swift build-system/NesquikGram/VisualMain.swift -o "$app/NGVisual"
++python3 - "$app" "$bundle" <<'PY'
++import plistlib,sys,pathlib
++data = dict(CFBundleExecutable="NGVisual", CFBundleIdentifier=sys.argv[2], CFBundleDisplayName="Nesquik Gram",
++    CFBundleName="NGVisual", CFBundleDevelopmentRegion="ru", CFBundlePackageType="APPL",
++    CFBundleVersion="1", CFBundleShortVersionString="1.0", MinimumOSVersion="15.0",
++    CFBundleSupportedPlatforms=["iPhoneSimulator"], UIDeviceFamily=[1],
++    LSRequiresIPhoneOS=True, UILaunchScreen={}, UIUserInterfaceStyle="Dark",
++    UIApplicationSceneManifest={"UIApplicationSupportsMultipleScenes":False,"UISceneConfigurations":{}})
++(pathlib.Path(sys.argv[1]) / 'Info.plist').write_bytes(plistlib.dumps(data))
++PY
++codesign --force -s - "$app"
++xcrun simctl list -j devices available > "$RUNNER_TEMP/ng-devices.json"
++id=$(python3 - "$RUNNER_TEMP/ng-devices.json" <<'PY'
++import json,sys
++all=json.load(open(sys.argv[1]))['devices']
++devices=[(rt,d) for rt in sorted(all, reverse=True) if '.iOS-' in rt for d in all[rt] if d['name'].startswith('iPhone')]
++if not devices: sys.exit("No iOS simulator runtime")
++wanted=["iPhone 16","iPhone 17","iPhone 15","iPhone 16 Pro","iPhone 17 Pro","iPhone 16e"]
++rt,d=min(devices,key=lambda x:wanted.index(x[1]["name"]) if x[1]["name"] in wanted else 50)
++print(d["name"],rt,file=sys.stderr)
++print(d["udid"])
++PY
++)
++xcrun simctl bootstatus "$id" -b
++xcrun simctl install "$id" "$app"
++home=$(xcrun simctl get_app_container "$id" "$bundle" data)
++xcrun simctl io "$id" recordVideo --codec=h264 "$out/Settings.mov" &
++rec=$!
++finish() {
++    kill -INT "$rec" 2>/dev/null || true
++    wait "$rec" || true
++}
++trap finish EXIT
++xcrun simctl launch "$id" "$bundle" -AppleLanguages '(ru)' -AppleLocale ru_RU
++for i in {1..50}; do
++    if [[ -f "$home/Documents/ready" ]]; then break; fi
++    sleep 1
++done
++if [[ ! -f "$home/Documents/ready" ]]; then
++    xcrun simctl io "$id" screenshot "$out/Startup.png"
++    xcrun simctl spawn "$id" log show --last 1m --predicate 'process == "NGVisual"' | tail -60
++    exit 1
++fi
++sleep 2
++xcrun simctl io "$id" screenshot "$out/Menu.png"
++sleep 3
++xcrun simctl io "$id" screenshot "$out/Weather.png"
++for i in {1..25}; do
++    if [[ -f "$home/Documents/complete" ]]; then break; fi
++    sleep 1
++done
++test -f "$home/Documents/complete"
++sleep 1
++xcrun simctl io "$id" screenshot "$out/Off.png"
++finish
++trap - EXIT
++test -s "$out/Settings.mov"
++echo "Verified the actual settings table and five live changes of the weather mode."
+diff --git a/submodules/NesquikGramMod/BUILD b/submodules/NesquikGramMod/BUILD
+index b3c91bd..55500be 100644
+--- a/submodules/NesquikGramMod/BUILD
++++ b/submodules/NesquikGramMod/BUILD
+@@ -6,3 +6,36 @@ swift_library(
+     srcs = glob(["Sources/**/*.swift"]),
+     visibility = ["//visibility:public"],
+ )
++
++swift_library(
++    name = "Contacts",
++    module_name = "NesquikGramContacts",
++    srcs = glob(["Contacts/**/*.swift"]),
++    deps = [
++        ":NesquikGramMod",
++        "//submodules/AccountContext",
++        "//submodules/SSignalKit/SwiftSignalKit",
++        "//submodules/TelegramCore",
++        "//submodules/TelegramPresentationData",
++        "//submodules/TelegramStringFormatting",
++    ],
++    visibility = ["//visibility:public"],
++)
++
++swift_library(
++    name = "Gifts",
++    module_name = "NesquikGramGifts",
++    srcs = glob(["Gifts/**/*.swift"]),
++    deps = [
++        ":NesquikGramMod",
++        ":Contacts",
++        "//submodules/AccountContext",
++        "//submodules/ComponentFlow",
++        "//submodules/Display",
++        "//submodules/SSignalKit/SwiftSignalKit",
++        "//submodules/TelegramCore",
++        "//submodules/TelegramPresentationData",
++        "//submodules/TelegramUI/Components/Gifts/GiftItemComponent",
++    ],
++    visibility = ["//visibility:public"],
++)
+diff --git a/submodules/NesquikGramMod/Contacts/LocalContacts.swift b/submodules/NesquikGramMod/Contacts/LocalContacts.swift
+new file mode 100644
+index 0000000..d275553
+--- /dev/null
++++ b/submodules/NesquikGramMod/Contacts/LocalContacts.swift
+@@ -0,0 +1,92 @@
++import UIKit
++import TelegramCore
++import SwiftSignalKit
++import AccountContext
++import TelegramPresentationData
++import TelegramStringFormatting
++import NesquikGramMod
++
++/// Existing Telegram contacts only. No Contacts permission, sync, invite, or
++/// message sender. The action receives the id and title for a local preview.
++public final class NGContactsController: UITableViewController, UISearchResultsUpdating {
++    public typealias Select = (UIViewController, Int64, String) -> Void
++    private let context: AccountContext
++    private let selection: Select
++    private let request = MetaDisposable()
++    private let search = UISearchController(searchResultsController: nil)
++    private var contacts: [(Int64, String)] = []
++    private var visible: [(Int64, String)] = []
++
++    public init(context: AccountContext, selection: @escaping Select) {
++        self.context = context
++        self.selection = selection
++        super.init(style: .insetGrouped)
++        title = "Выберите получателя"
++        navigationItem.backButtonTitle = "Назад"
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    public override func viewDidLoad() {
++        super.viewDidLoad()
++        if navigationController?.viewControllers.first === self {
++            navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(close))
++        }
++        navigationItem.searchController = search
++        navigationItem.hidesSearchBarWhenScrolling = false
++        definesPresentationContext = true
++        search.obscuresBackgroundDuringPresentation = false
++        search.searchResultsUpdater = self
++        search.searchBar.placeholder = "Поиск контактов"
++        let theme = context.sharedContext.currentPresentationData.with { $0 }
++        request.set((context.engine.data.get(TelegramEngine.EngineData.Item.Contacts.List(includePresences: false))
++            |> deliverOnMainQueue).start(next: { [weak self] list in
++                guard let self else { return }
++                self.contacts = list.peers.compactMap { peer -> (Int64, String)? in
++                    guard case let .user(user) = peer, user.id != self.context.account.peerId, user.botInfo == nil else { return nil }
++                    let name = peer.displayTitle(strings: theme.strings, displayOrder: theme.nameDisplayOrder)
++                    return name.isEmpty ? nil : (peer.id.toInt64(), name)
++                }.sorted { $0.1.localizedCaseInsensitiveCompare($1.1) == .orderedAscending }
++                self.updateSearchResults(for: self.search)
++            }))
++    }
++
++    @objc private func close() { dismiss(animated: true) }
++
++    public func updateSearchResults(for searchController: UISearchController) {
++        let term = searchController.searchBar.text ?? ""
++        visible = term.isEmpty ? contacts : contacts.filter { $0.1.localizedStandardContains(term) }
++        tableView.reloadData()
++    }
++
++    public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
++        "Только на этом устройстве"
++    }
++
++    public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
++        visible.isEmpty ? "Контакты не найдены" : "Получатель ничего не увидит. В Telegram ничего не отправится."
++    }
++
++    public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { visible.count }
++
++    public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
++        let cell = tableView.dequeueReusableCell(withIdentifier: "person") ?? UITableViewCell(style: .default, reuseIdentifier: "person")
++        var content = cell.defaultContentConfiguration()
++        let title = visible[indexPath.row].1
++        content.text = title
++        content.image = UIImage(systemName: "person.crop.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 34))
++        content.imageProperties.tintColor = NGStore.shared.appearance.accent.color
++        cell.contentConfiguration = content
++        cell.accessoryType = .disclosureIndicator
++        return cell
++    }
++
++    public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
++        tableView.deselectRow(at: indexPath, animated: true)
++        guard visible.indices.contains(indexPath.row), context.account.id.int64 == NGStore.shared.account else { return }
++        let (id, name) = visible[indexPath.row]
++        search.isActive = false
++        selection(self, id, name)
++    }
++
++    deinit { request.dispose() }
++}
+diff --git a/submodules/NesquikGramMod/Gifts/Catalogue.swift b/submodules/NesquikGramMod/Gifts/Catalogue.swift
+new file mode 100644
+index 0000000..86b96e2
+--- /dev/null
++++ b/submodules/NesquikGramMod/Gifts/Catalogue.swift
+@@ -0,0 +1,200 @@
++import UIKit
++import AccountContext
++import TelegramCore
++import SwiftSignalKit
++import NesquikGramMod
++
++typealias NGAttribute = StarGift.UniqueGift.Attribute
++
++enum NGKind: Int, CaseIterable {
++    case model, backdrop, pattern
++    var name: String {
++        switch self {
++        case .model: return "Модель"
++        case .backdrop: return "Фон"
++        case .pattern: return "Узор"
++        }
++    }
++}
++
++struct NGOption {
++    let kind: NGKind
++    let name: String
++    let rarity: NGAttribute.Rarity
++    let key: ResaleGiftsContext.Attribute
++    let attribute: NGAttribute
++
++    init?(_ attribute: NGAttribute) {
++        self.attribute = attribute
++        switch attribute {
++        case let .model(name, file, rarity, _):
++            self.kind = .model; self.key = .model(file.fileId.id)
++            self.name = name; self.rarity = rarity
++        case let .pattern(name, file, rarity):
++            self.kind = .pattern; self.key = .pattern(file.fileId.id)
++            self.name = name; self.rarity = rarity
++        case let .backdrop(name, id, _, _, _, _, rarity):
++            self.kind = .backdrop; self.key = .backdrop(id)
++            self.name = name; self.rarity = rarity
++        default:
++            return nil
++        }
++    }
++
++    var frequency: String {
++        switch rarity {
++        case let .permille(x) where x > 0:
++            return x % 10 == 0 ? "\(x / 10)%" : "\(x / 10),\(x % 10)%"
++        case .rare: return "Редкий"
++        case .epic: return "Эпический"
++        case .legendary: return "Легендарный"
++        case .uncommon: return "Необычный"
++        default: return ""
++        }
++    }
++}
++
++extension NGGift {
++    var ngStarGift: StarGift? { try? JSONDecoder().decode(StarGift.self, from: data) }
++}
++
++extension StarGift {
++    var ngTitle: String {
++        switch self {
++        case let .generic(gift): return gift.title ?? "Подарок"
++        case let .unique(gift): return gift.title
++        }
++    }
++
++    var ngNumber: String? {
++        if case let .unique(gift) = self { return "#" + NGNumber.grouped(Int64(gift.number)) }
++        return nil
++    }
++
++    var ngPrice: Int64? {
++        switch self {
++        case let .generic(gift): return gift.availability?.minResaleStars ?? gift.price
++        case let .unique(gift): return gift.resellAmounts?.first(where: { $0.currency == .stars })?.amount.value
++        }
++    }
++
++    var ngAttributes: [NGOption] {
++        if case let .unique(gift) = self { return gift.attributes.compactMap(NGOption.init) }
++        return []
++    }
++
++    var ngIsCollectible: Bool {
++        switch self {
++        case let .generic(gift): return gift.upgradeStars != nil || gift.availability != nil || gift.upgradeVariantsCount != nil
++        case .unique: return true
++        }
++    }
++
++    // Keep only the public visual attributes of an example. No owner, listing,
++    // message, original inscription, address, transfer reference or public slug.
++    static func ngItem(id: Int64, title: String, number: Int32, attributes: [NGAttribute],
++                       availability: StarGift.UniqueGift.Availability) -> StarGift {
++        let media = attributes.compactMap(NGOption.init).map(\.attribute)
++        return .unique(StarGift.UniqueGift(id: 0, giftId: id, title: title, number: number, slug: "",
++            owner: nil, attributes: media, availability: availability, giftAddress: nil,
++            resellAmounts: nil, resellForTonOnly: false, releasedBy: nil, valueAmount: nil, valueCurrency: nil,
++            valueUsdAmount: nil, flags: [], themePeerId: nil, peerColor: nil, hostPeerId: nil,
++            minOfferStars: nil, craftChancePermille: nil))
++    }
++
++    func ngSnapshot() -> NGGift? {
++        let item: StarGift
++        switch self {
++        case .generic: item = self
++        case let .unique(gift):
++            item = .ngItem(id: gift.giftId, title: gift.title, number: gift.number, attributes: gift.attributes, availability: gift.availability)
++        }
++        guard let data = try? JSONEncoder().encode(item), (try? JSONDecoder().decode(StarGift.self, from: data)) != nil else { return nil }
++        return NGGift(data: data)
++    }
++}
++
++/// Public catalogue, listing and preview readers only. Selection never enters
++/// GiftOptionsScreen, a payment form or ProfileGiftsContext's mutation paths.
++final class NGSeries {
++    let base: StarGift.Gift
++    let listings: ResaleGiftsContext
++    private let requests = DisposableSet()
++    private(set) var options: [NGKind: [NGOption]] = [:]
++    private(set) var counts: [ResaleGiftsContext.Attribute: Int32] = [:]
++    private(set) var items: [StarGift] = []
++    private(set) var modelName: String?
++    private(set) var count: Int32?
++    private(set) var canLoad = false
++    private(set) var busy = true
++    private(set) var availability: StarGift.UniqueGift.Availability?
++    private var known: Set<ResaleGiftsContext.Attribute> = []
++    private var previewRequested = false
++    private let context: AccountContext
++    var onUpdate: (() -> Void)?
++
++    init(context: AccountContext, gift: StarGift.Gift) {
++        self.base = gift
++        self.context = context
++        self.listings = ResaleGiftsContext(account: context.account, giftId: gift.id, forCrafting: false)
++    }
++
++    func start() {
++        requests.add((listings.state |> deliverOnMainQueue).start(next: { [weak self] result in
++            guard let self else { return }
++            self.items = result.gifts
++            self.count = result.count
++            if !result.attributeCount.isEmpty { self.counts = result.attributeCount }
++            if case let .ready(canLoadMore, _) = result.dataState {
++                self.canLoad = canLoadMore
++                self.busy = false
++            } else {
++                self.canLoad = false
++                self.busy = true
++            }
++            self.merge(result.attributes)
++            for case let .unique(gift) in self.items {
++                if self.availability == nil { self.availability = gift.availability }
++                self.modelName = gift.title
++                self.merge(gift.attributes)
++            }
++            self.onUpdate?()
++        }))
++        requests.add((context.engine.payments.getStarGiftUpgradeAttributes(giftId: base.id)
++            |> deliverOnMainQueue).start(next: { [weak self] attributes in
++                guard let self else { return }
++                self.merge(attributes ?? [])
++                self.onUpdate?()
++                if !self.isComplete && !self.previewRequested {
++                    self.previewRequested = true
++                    self.requests.add((self.context.engine.payments.starGiftUpgradePreview(giftId: self.base.id)
++                        |> deliverOnMainQueue).start(next: { [weak self] preview in
++                            self?.merge(preview?.attributes ?? [])
++                            self?.onUpdate?()
++                        }))
++                }
++            }))
++    }
++
++    var isComplete: Bool { NGKind.allCases.allSatisfy { options[$0]?.isEmpty == false } }
++
++    private func merge(_ attributes: [NGAttribute]) {
++        for attr in attributes {
++            guard let option = NGOption(attr), known.insert(option.key).inserted else { continue }
++            options[option.kind, default: []].append(option)
++        }
++    }
++
++    var title: String { base.title ?? modelName ?? "Коллекция" }
++
++    func make(selection: [NGKind: NGOption], number: Int32) -> StarGift? {
++        let attributes = NGKind.allCases.compactMap { selection[$0]?.attribute }
++        guard attributes.count == NGKind.allCases.count, number > 0 else { return nil }
++        let total = base.availability?.total ?? 0
++        let remaining = base.availability?.remains ?? 0
++        let info = availability ?? .init(issued: max(0, total - remaining), total: total)
++        return StarGift.ngItem(id: base.id, title: title, number: number, attributes: attributes, availability: info)
++    }
++
++    deinit { requests.dispose() }
++}
+diff --git a/submodules/NesquikGramMod/Gifts/Details.swift b/submodules/NesquikGramMod/Gifts/Details.swift
+new file mode 100644
+index 0000000..a1fd6b6
+--- /dev/null
++++ b/submodules/NesquikGramMod/Gifts/Details.swift
+@@ -0,0 +1,333 @@
++import UIKit
++import TelegramCore
++import AccountContext
++import NesquikGramMod
++import NesquikGramContacts
++
++class NGItemTable: UITableViewController {
++    let context: AccountContext
++    let preview = NGGiftFace(frame: .zero)
++    let caption = UILabel()
++    let figure = UIView()
++    let footer = UIStackView()
++    var account: Int64 { context.account.id.int64 }
++    var display: StarGift?
++    var quote: Int64?
++
++    init(context: AccountContext) {
++        self.context = context
++        super.init(style: .insetGrouped)
++        navigationItem.backButtonTitle = "Назад"
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        tableView.backgroundColor = .systemBackground
++        tableView.rowHeight = 48
++        tableView.sectionHeaderTopPadding = 0
++        tableView.sectionHeaderHeight = 3
++        tableView.sectionFooterHeight = 8
++        figure.addSubview(preview)
++        preview.addAction(UIAction { [weak self] _ in self?.preview.replay() }, for: .touchUpInside)
++        figure.addSubview(caption)
++        caption.font = .systemFont(ofSize: 13.5)
++        caption.textAlignment = .center
++        caption.textColor = .secondaryLabel
++        caption.adjustsFontSizeToFitWidth = true
++        footer.axis = .vertical
++        footer.spacing = 9
++        footer.isLayoutMarginsRelativeArrangement = true
++        footer.directionalLayoutMargins = .init(top: 6, leading: 20, bottom: 20, trailing: 20)
++        footer.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 24)
++        tableView.tableFooterView = footer
++        layoutPreview()
++    }
++
++    override func viewDidLayoutSubviews() {
++        super.viewDidLayoutSubviews()
++        layoutPreview()
++    }
++
++    private func layoutPreview() {
++        let w = tableView.bounds.width
++        let side = min(273, max(120, min(w - 56, tableView.bounds.height * 0.31)))
++        let size = CGSize(width: w, height: side + 50)
++        if figure.bounds.size != size {
++            figure.frame.size = size
++            preview.frame = CGRect(x: (w - side) / 2, y: 8, width: side, height: side)
++            caption.frame = CGRect(x: 16, y: side + 15, width: max(1, w - 32), height: 26)
++            tableView.tableHeaderView = figure
++        }
++        let target = footer.systemLayoutSizeFitting(CGSize(width: w, height: 0), withHorizontalFittingPriority: .required,
++                                                    verticalFittingPriority: .fittingSizeLevel)
++        if footer.bounds.size != target {
++            footer.frame.size = target
++            tableView.tableFooterView = footer
++        }
++    }
++
++    func addButton(_ label: String, primary: Bool = false, action: @escaping () -> Void) {
++        let button = ngPill(label, primary: primary)
++        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
++        footer.addArrangedSubview(button)
++        button.heightAnchor.constraint(equalToConstant: 48).isActive = true
++    }
++
++    func addLocalButtons() {
++        addButton("Добавить в профиль", primary: true) { [weak self] in self?.save(pay: false) }
++        if let quote, quote > 0 {
++            addButton("Купить локально за ★ " + NGNumber.grouped(quote)) { [weak self] in self?.save(pay: true) }
++        }
++        addButton("Подарить локально") { [weak self] in self?.give() }
++    }
++
++    func refresh(_ gift: StarGift) {
++        display = gift
++        title = gift.ngTitle
++        caption.text = [gift.ngNumber, "Только на этом устройстве"].compactMap { $0 }.joined(separator: "  ·  ")
++        preview.display(context, item: gift, hero: true)
++        tableView.reloadData()
++        view.setNeedsLayout()
++    }
++
++    private func save(pay: Bool) {
++        guard account == NGStore.shared.account, let gift = display, let saved = gift.ngSnapshot() else {
++            NGPresentation.notice(self, title: "Не удалось сохранить", text: "Повторите выбор подарка из каталога.")
++            return
++        }
++        let price: Int64 = pay ? quote ?? 0 : 0
++        let realStars = context.starsContext?.currentState?.balance.value ?? 0
++        var shortage = false
++        let savedOK = NGStore.shared.update(account) { v in
++            if price > 0 {
++                let current = v.stars ?? max(0, realStars)
++                guard current >= price else { shortage = true; return }
++                v.stars = current - price
++            }
++            v.gifts.insert(saved, at: 0)
++        }
++        if shortage {
++            NGPresentation.notice(self, title: "Недостаточно локальных звёзд", text: "Задайте сумму в меню или добавьте подарок без списания.")
++            return
++        }
++        guard savedOK else {
++            NGPresentation.notice(self, title: "Не удалось сохранить", text: "Данные Telegram не изменились.")
++            return
++        }
++        UINotificationFeedbackGenerator().notificationOccurred(.success)
++        if let gallery = navigationController?.viewControllers.first(where: { $0 is NGGalleryController }) {
++            navigationController?.popToViewController(gallery, animated: true)
++        } else {
++            dismiss(animated: true)
++        }
++    }
++
++    func give() {
++        guard let item = display else { return }
++        let context = self.context
++        navigationController?.pushViewController(NGContactsController(context: context) { owner, _, name in
++            let v = NGDelivery(context: context, gift: item, recipient: name)
++            owner.navigationController?.pushViewController(v, animated: true)
++        }, animated: true)
++    }
++
++    func cell(_ key: String, _ text: String, editable: Bool = false) -> UITableViewCell {
++        let row = UITableViewCell(style: .value1, reuseIdentifier: nil)
++        row.textLabel?.text = key
++        row.textLabel?.font = .systemFont(ofSize: 15)
++        row.detailTextLabel?.text = text
++        row.detailTextLabel?.font = .systemFont(ofSize: 15, weight: .medium)
++        row.detailTextLabel?.minimumScaleFactor = 0.68
++        row.detailTextLabel?.adjustsFontSizeToFitWidth = true
++        row.accessoryType = editable ? .disclosureIndicator : .none
++        if !editable { row.selectionStyle = .none }
++        return row
++    }
++}
++
++final class NGDesigner: NGItemTable {
++    private let series: NGSeries
++    private var selection: [NGKind: NGOption]
++    private var number: Int32
++
++    init(context: AccountContext, series: NGSeries, selection: [NGKind: NGOption], number: Int32, price: Int64?) {
++        self.series = series
++        self.selection = selection
++        self.number = number
++        super.init(context: context)
++        self.quote = price ?? series.base.availability?.minResaleStars ?? series.base.price
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        addLocalButtons()
++        rebuild()
++    }
++
++    private func rebuild() {
++        if let gift = series.make(selection: selection, number: number) { refresh(gift) }
++    }
++
++    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { 4 }
++
++    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
++        if indexPath.row == 3 { return cell("Номер", "#" + NGNumber.grouped(Int64(number)), editable: true) }
++        let kind = NGKind.allCases[indexPath.row]
++        return cell(kind.name, selection[kind]?.name ?? "Выбрать", editable: true)
++    }
++
++    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
++        tableView.deselectRow(at: indexPath, animated: true)
++        if indexPath.row == 3 {
++            let alert = UIAlertController(title: "Номер подарка", message: "Только для вашего примера", preferredStyle: .alert)
++            alert.addTextField { [weak self] field in
++                field.keyboardType = .numberPad
++                field.placeholder = "95431"
++                field.text = self.map { String($0.number) }
++                field.clearButtonMode = .whileEditing
++            }
++            alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
++            alert.addAction(UIAlertAction(title: "Готово", style: .default) { [weak self, weak alert] _ in
++                guard let self, let input = alert?.textFields?.first?.text else { return }
++                guard let n = NGNumber.parse(input), n > 0, let valid = Int32(exactly: n) else {
++                    NGPresentation.notice(self, title: "Проверьте номер", text: "Введите целое число от 1 до 2 147 483 647.")
++                    return
++                }
++                self.number = valid
++                self.rebuild()
++            })
++            present(alert, animated: true)
++            return
++        }
++        let kind = NGKind.allCases[indexPath.row]
++        let options = series.options[kind] ?? []
++        let picker = NGOptionPicker(context: context, kind: kind, options: options, counts: series.counts,
++                                    selected: Set([selection[kind]?.key].compactMap { $0 }), single: true) { [weak self] keys in
++            self?.selection[kind] = options.first(where: { keys.contains($0.key) })
++            self?.rebuild()
++        }
++        navigationController?.pushViewController(picker, animated: true)
++    }
++}
++
++final class NGDetail: NGItemTable {
++    private var entry: NGGrid.Entry
++    private var fields: [(String, String)] = []
++
++    init(context: AccountContext, entry: NGGrid.Entry) {
++        self.entry = entry
++        super.init(context: context)
++        self.quote = entry.item.ngPrice
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        if navigationController?.viewControllers.first === self {
++            navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(close))
++        }
++        reload()
++    }
++
++    @objc private func close() { dismiss(animated: true) }
++
++    private func reload() {
++        footer.arrangedSubviews.forEach { $0.removeFromSuperview() }
++        fields = [("Владелец", entry.saved == nil ? "Предпросмотр" : "Вы · локально")]
++        for type in NGKind.allCases {
++            if let option = entry.item.ngAttributes.first(where: { $0.kind == type }) {
++                fields.append((type.name, option.name + (option.frequency.isEmpty ? "" : "  " + option.frequency)))
++            }
++        }
++        if case let .unique(gift) = entry.item, gift.availability.total > 0 {
++            let total = NGNumber.grouped(Int64(gift.availability.total))
++            let issued = NGNumber.grouped(Int64(gift.availability.issued))
++            fields.append(("Выпущено", issued + " из " + total))
++        }
++        if let price = entry.item.ngPrice { fields.append(("Цена", "★ " + NGNumber.grouped(price))) }
++        if let saved = entry.saved {
++            addButton(saved.hidden ? "Показать в профиле" : "Скрыть из профиля", primary: true) { [weak self] in
++                self?.change { $0.setVisibility(saved.id, visible: saved.hidden) }
++            }
++            addButton(saved.pinned ? "Открепить" : "Закрепить в профиле") { [weak self] in
++                self?.change { $0.setPinned(saved.id, pinned: !saved.pinned) }
++            }
++            addButton("Подарить локально") { [weak self] in self?.give() }
++        } else {
++            addLocalButtons()
++        }
++        refresh(entry.item)
++    }
++
++    private func change(_ update: (inout NGValues) -> Void) {
++        guard account == NGStore.shared.account, let id = entry.saved?.id, NGStore.shared.update(account, update) else { return }
++        entry.saved = NGStore.shared.read(account).gifts.first(where: { $0.id == id })
++        reload()
++    }
++
++    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { fields.count }
++
++    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
++        let pair = fields[indexPath.row]
++        return cell(pair.0, pair.1)
++    }
++}
++
++private final class NGDelivery: UIViewController {
++    private let context: AccountContext
++    private let gift: StarGift
++    private let recipient: String
++    private let face = NGGiftFace(frame: .zero)
++
++    init(context: AccountContext, gift: StarGift, recipient: String) {
++        self.context = context
++        self.gift = gift
++        self.recipient = recipient
++        super.init(nibName: nil, bundle: nil)
++        title = "Локальный просмотр"
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        view.backgroundColor = .systemBackground
++        let label = UILabel()
++        label.numberOfLines = 0
++        label.textAlignment = .center
++        label.text = "Подарок для \(recipient)\nТолько здесь · без отправки"
++        label.font = .systemFont(ofSize: 18, weight: .medium)
++        face.display(context, item: gift, hero: true)
++        face.addAction(UIAction { [weak self] _ in self?.play() }, for: .touchUpInside)
++        let again = ngPill("Повторить анимацию", primary: true)
++        again.addAction(UIAction { [weak self] _ in self?.play() }, for: .touchUpInside)
++        let stack = UIStackView(arrangedSubviews: [face, label, again])
++        stack.axis = .vertical
++        stack.spacing = 25
++        stack.translatesAutoresizingMaskIntoConstraints = false
++        view.addSubview(stack)
++        NSLayoutConstraint.activate([
++            stack.centerXAnchor.constraint(equalTo: view.centerXAnchor), stack.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
++            stack.widthAnchor.constraint(equalToConstant: 236), face.heightAnchor.constraint(equalTo: face.widthAnchor),
++            again.heightAnchor.constraint(equalToConstant: 50)
++        ])
++    }
++
++    override func viewDidAppear(_ animated: Bool) {
++        super.viewDidAppear(animated)
++        play()
++    }
++
++    private func play() {
++        face.replay()
++        guard !UIAccessibility.isReduceMotionEnabled else { return }
++        face.transform = CGAffineTransform(translationX: 0, y: 60).scaledBy(x: 0.5, y: 0.5)
++        face.alpha = 0.25
++        UIView.animate(withDuration: 0.56, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.4,
++                       options: [.allowUserInteraction, .beginFromCurrentState], animations: {
++            self.face.transform = .identity
++            self.face.alpha = 1
++        })
++    }
++}
+diff --git a/submodules/NesquikGramMod/Gifts/GiftFace.swift b/submodules/NesquikGramMod/Gifts/GiftFace.swift
+new file mode 100644
+index 0000000..f09205b
+--- /dev/null
++++ b/submodules/NesquikGramMod/Gifts/GiftFace.swift
+@@ -0,0 +1,198 @@
++import UIKit
++import TelegramCore
++import TelegramPresentationData
++import AccountContext
++import ComponentFlow
++import GiftItemComponent
++import NesquikGramMod
++
++/// Hosts Telegram's animated gift renderer with its real document and background.
++/// UIPanGestureRecognizer, selection and accessibility stay on the outer cell.
++final class NGGiftFace: UIControl {
++    private var host = ComponentView<Empty>()
++    private var paint: ((CGSize) -> Void)?
++    private var rendered: CGSize = .zero
++
++    override init(frame: CGRect) {
++        super.init(frame: frame)
++        isAccessibilityElement = true
++        accessibilityTraits = [.button]
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    func display(_ context: AccountContext, item: StarGift, saved: NGGift? = nil, market: Bool = false,
++                 hero: Bool = false, offer: Bool = false) {
++        var caption = [item.ngTitle]
++        if let number = item.ngNumber { caption.append(number) }
++        if let price = item.ngPrice, market { caption.append(NGNumber.grouped(price) + " звёзд") }
++        if saved?.hidden == true { caption.append("Скрыт") }
++        if saved?.pinned == true { caption.append("Закреплён") }
++        accessibilityLabel = caption.joined(separator: ", ")
++        let subject: GiftItemComponent.Subject
++        var ribbon: GiftItemComponent.Ribbon?
++        switch item {
++        case let .generic(gift):
++            let onMarket = (gift.availability?.resale ?? 0) > 0
++            let marketPrice = gift.availability?.minResaleStars.map { "# " + NGNumber.grouped($0) + "+" }
++            let price = onMarket ? (marketPrice ?? "Посмотреть") : "# " + NGNumber.grouped(gift.price)
++            subject = .starGift(gift: gift, price: market ? price : "")
++            if market && onMarket {
++                ribbon = .init(text: "маркет", color: .green)
++            } else if market && (gift.soldOut != nil || gift.availability?.remains == 0) {
++                ribbon = .init(text: "продан", color: .red)
++            }
++        case let .unique(gift):
++            var color: GiftItemComponent.Ribbon.Color = .blue
++            for case let .backdrop(_, _, inner, outer, _, _, _) in gift.attributes {
++                color = .custom(outer, inner)
++            }
++            if !hero {
++                ribbon = .init(text: "#\(gift.number)", font: .monospaced, color: color)
++            }
++            let price = offer ? (item.ngPrice.map { "# " + NGNumber.grouped($0) } ?? "Посмотреть") : nil
++            subject = .uniqueGift(gift: gift, price: price)
++        }
++        prepare(context, subject: subject, ribbon: ribbon,
++                mode: (market || offer) ? .generic : .profile, hidden: saved?.hidden == true, pinned: saved?.pinned == true)
++    }
++
++    func option(_ context: AccountContext, _ choice: NGOption) {
++        accessibilityLabel = choice.name
++        prepare(context, subject: .preview(attributes: [choice.attribute], rarity: nil), ribbon: nil,
++                mode: .thumbnail, hidden: false, pinned: false)
++    }
++
++    private func prepare(_ context: AccountContext, subject: GiftItemComponent.Subject,
++                         ribbon: GiftItemComponent.Ribbon?, mode: GiftItemComponent.Mode, hidden: Bool, pinned: Bool) {
++        rendered = .zero
++        paint = { [weak self] size in
++            guard let self else { return }
++            let theme = context.sharedContext.currentPresentationData.with { $0 }
++            let component = GiftItemComponent(context: context, style: .glass, theme: theme.theme,
++                strings: theme.strings, subject: subject, ribbon: ribbon, isHidden: hidden, isPinned: pinned,
++                mode: mode, allowAnimations: !UIAccessibility.isReduceMotionEnabled)
++            let used = self.host.update(transition: .immediate, component: AnyComponent(component), environment: {},
++                                        containerSize: size)
++            if let content = self.host.view {
++                content.isUserInteractionEnabled = false
++                content.accessibilityElementsHidden = true
++                if content.superview !== self { self.addSubview(content) }
++                content.frame = CGRect(x: (size.width - used.width) * 0.5, y: (size.height - used.height) * 0.5,
++                                       width: used.width, height: used.height)
++            }
++        }
++        setNeedsLayout()
++    }
++
++    override func layoutSubviews() {
++        super.layoutSubviews()
++        guard bounds.width > 0, bounds.height > 0, rendered != bounds.size else { return }
++        rendered = bounds.size
++        paint?(bounds.size)
++    }
++
++    func replay() {
++        host.view?.removeFromSuperview()
++        host = ComponentView<Empty>()
++        rendered = .zero
++        setNeedsLayout()
++        layoutIfNeeded()
++    }
++}
++
++final class NGGiftCell: UICollectionViewCell {
++    let face = NGGiftFace(frame: .zero)
++    override init(frame: CGRect) {
++        super.init(frame: frame)
++        contentView.addSubview(face)
++        face.isUserInteractionEnabled = false
++        face.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        face.frame = contentView.bounds
++    }
++    required init?(coder: NSCoder) { return nil }
++    override var isHighlighted: Bool {
++        didSet {
++            if UIAccessibility.isReduceMotionEnabled { return }
++            UIView.animate(withDuration: isHighlighted ? 0.11 : 0.19, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
++                self.face.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.955, y: 0.955) : .identity
++            }
++        }
++    }
++}
++
++final class NGGrid: UICollectionView, UICollectionViewDelegateFlowLayout, UICollectionViewDataSource {
++    struct Entry {
++        let item: StarGift
++        var saved: NGGift?
++    }
++    enum Layout { case gallery, catalog, market }
++    private let appContext: AccountContext
++    private let layout: Layout
++    var entries: [Entry] = [] { didSet { reloadData() } }
++    var selected: ((Entry) -> Void)?
++    var loadMore: (() -> Void)?
++    private var lastWidth: CGFloat = 0
++
++    init(context: AccountContext, layout: Layout) {
++        self.layout = layout
++        self.appContext = context
++        let flow = UICollectionViewFlowLayout()
++        flow.minimumLineSpacing = 10
++        flow.minimumInteritemSpacing = 10
++        flow.sectionInset = UIEdgeInsets(top: 8, left: 16, bottom: 20, right: 16)
++        super.init(frame: .zero, collectionViewLayout: flow)
++        register(NGGiftCell.self, forCellWithReuseIdentifier: "gift")
++        delegate = self
++        dataSource = self
++        keyboardDismissMode = .onDrag
++        backgroundColor = .clear
++        alwaysBounceVertical = true
++        contentInsetAdjustmentBehavior = .never
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    override func layoutSubviews() {
++        if bounds.width != lastWidth {
++            lastWidth = bounds.width
++            collectionViewLayout.invalidateLayout()
++        }
++        super.layoutSubviews()
++    }
++
++    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { entries.count }
++
++    func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
++                        sizeForItemAt indexPath: IndexPath) -> CGSize {
++        let columns = max(3, floor((bounds.width - 22) / 135))
++        let side = max(1, floor((bounds.width - 32 - (columns - 1) * 10) / columns))
++        return CGSize(width: side, height: layout == .gallery ? side : 154)
++    }
++
++    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
++        let cell = dequeueReusableCell(withReuseIdentifier: "gift", for: indexPath) as! NGGiftCell
++        let entry = entries[indexPath.item]
++        cell.face.display(appContext, item: entry.item, saved: entry.saved, market: layout == .catalog, offer: layout == .market)
++        return cell
++    }
++
++    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
++        deselectItem(at: indexPath, animated: false)
++        guard entries.indices.contains(indexPath.item) else { return }
++        selected?(entries[indexPath.item])
++    }
++
++    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
++        if indexPath.item >= entries.count - 6 { loadMore?() }
++    }
++
++    func empty(_ text: String?) {
++        guard entries.isEmpty, let text else { backgroundView = nil; return }
++        let label = UILabel()
++        label.textColor = .secondaryLabel
++        label.textAlignment = .center
++        label.numberOfLines = 0
++        label.text = text
++        label.font = .systemFont(ofSize: 15)
++        backgroundView = label
++    }
++}
+diff --git a/submodules/NesquikGramMod/Gifts/Library.swift b/submodules/NesquikGramMod/Gifts/Library.swift
+new file mode 100644
+index 0000000..2026539
+--- /dev/null
++++ b/submodules/NesquikGramMod/Gifts/Library.swift
+@@ -0,0 +1,256 @@
++import UIKit
++import AccountContext
++import TelegramCore
++import SwiftSignalKit
++import NesquikGramMod
++import NesquikGramContacts
++
++public enum NGGiftLibrary {
++    public static func open(context: AccountContext, from owner: UIViewController) {
++        let v = NGGalleryController(context: context)
++        owner.navigationController?.pushViewController(v, animated: true)
++    }
++
++    public static func present(context: AccountContext, from view: UIView) {
++        let v = NGGalleryController(context: context)
++        NGPresentation.show(v, from: view)
++    }
++}
++
++func ngPill(_ title: String, primary: Bool = false) -> UIButton {
++    var style = primary ? UIButton.Configuration.filled() : UIButton.Configuration.tinted()
++    style.title = title
++    style.cornerStyle = .capsule
++    style.baseBackgroundColor = primary ? NGStore.shared.appearance.accent.color : .secondaryLabel
++    style.baseForegroundColor = primary ? .white : .label
++    style.contentInsets = NSDirectionalEdgeInsets(top: 9, leading: 13, bottom: 9, trailing: 13)
++    style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
++        var outgoing = incoming
++        outgoing.font = UIFont.systemFont(ofSize: primary ? 16.5 : 14, weight: .semibold)
++        return outgoing
++    }
++    let button = UIButton(configuration: style)
++    button.titleLabel?.adjustsFontSizeToFitWidth = true
++    button.titleLabel?.minimumScaleFactor = 0.8
++    return button
++}
++
++class NGGridController: UIViewController {
++    let context: AccountContext
++    let grid: NGGrid
++    let filters = UIStackView()
++    let rail = UIScrollView()
++    var cta: UIButton?
++    var filterHeight: CGFloat = 48
++    var extraHeader: UIView?
++    var account: Int64 { context.account.id.int64 }
++    var data: NGValues { NGStore.shared.read(account) }
++    private var observation: NGObservation?
++
++    init(context: AccountContext, layout: NGGrid.Layout) {
++        self.context = context
++        self.grid = NGGrid(context: context, layout: layout)
++        super.init(nibName: nil, bundle: nil)
++        navigationItem.backButtonTitle = "Назад"
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        if navigationController?.viewControllers.first === self {
++            navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(close))
++        }
++        view.backgroundColor = .systemBackground
++        view.addSubview(grid)
++        view.addSubview(rail)
++        rail.showsHorizontalScrollIndicator = false
++        rail.contentInsetAdjustmentBehavior = .never
++        filters.spacing = 7
++        filters.alignment = .center
++        rail.addSubview(filters)
++        grid.selected = { [weak self] entry in self?.select(entry) }
++        observation = NGObservation(NGStore.accountChanged) { [weak self] _ in
++            guard let self, self.account != NGStore.shared.account else { return }
++            self.navigationController?.dismiss(animated: false)
++        }
++    }
++
++    func bottom(_ title: String, action: @escaping () -> Void) {
++        let button = ngPill(title, primary: true)
++        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
++        button.layer.shadowColor = UIColor.black.cgColor
++        button.layer.shadowOpacity = 0.16
++        button.layer.shadowRadius = 14
++        button.layer.shadowOffset = .zero
++        view.addSubview(button)
++        cta = button
++    }
++
++    func select(_ entry: NGGrid.Entry) {}
++
++    override func viewDidLayoutSubviews() {
++        super.viewDidLayoutSubviews()
++        let safe = view.safeAreaLayoutGuide.layoutFrame
++        let headerHeight = extraHeader?.bounds.height ?? 0
++        if let header = extraHeader { header.frame = CGRect(x: safe.minX, y: safe.minY, width: safe.width, height: headerHeight) }
++        rail.frame = CGRect(x: safe.minX, y: safe.minY + headerHeight, width: safe.width, height: filterHeight)
++        let size = filters.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
++        filters.frame = CGRect(x: max(16, floor((safe.width - size.width) / 2)), y: 0, width: size.width, height: filterHeight)
++        rail.contentSize = CGSize(width: filters.frame.maxX + 16, height: filterHeight)
++        grid.frame = CGRect(x: safe.minX, y: rail.frame.maxY + 2, width: safe.width, height: max(1, view.bounds.height - rail.frame.maxY - 2))
++        let ctaWidth = max(1, min(440, safe.width - 46))
++        cta?.frame = CGRect(x: safe.midX - ctaWidth / 2, y: safe.maxY - 62, width: ctaWidth, height: 52)
++        grid.contentInset.bottom = view.safeAreaInsets.bottom + (cta == nil ? 0 : 64)
++    }
++
++    func show(_ options: [String], selected: Int, choose: @escaping (Int) -> Void) {
++        filters.arrangedSubviews.forEach { $0.removeFromSuperview() }
++        for (index, title) in options.enumerated() {
++            let item = ngPill(title)
++            if index != selected { item.configuration?.baseBackgroundColor = .clear }
++            else { item.accessibilityTraits.insert(.selected) }
++            item.addAction(UIAction { _ in choose(index) }, for: .touchUpInside)
++            filters.addArrangedSubview(item)
++        }
++        view.setNeedsLayout()
++    }
++
++    @objc private func close() { dismiss(animated: true) }
++}
++
++final class NGGalleryController: NGGridController {
++    private var filter = 0
++
++    init(context: AccountContext) {
++        super.init(context: context, layout: .gallery)
++        title = "Подарки и NFT"
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: UIMenu(children: []))
++        navigationItem.rightBarButtonItem = more
++        bottom("Добавить подарок") { [weak self] in
++            guard let self else { return }
++            self.navigationController?.pushViewController(NGCatalogueController(context: self.context), animated: true)
++        }
++    }
++
++    override func viewWillAppear(_ animated: Bool) {
++        super.viewWillAppear(animated)
++        refresh()
++    }
++
++    private func refresh() {
++        let settings = self.data
++        navigationItem.rightBarButtonItem?.menu = UIMenu(children: [
++            UIAction(title: "Показывать в профиле", image: UIImage(systemName: "person.crop.circle"),
++                     state: settings.giftPaneEnabled ? .on : .off) { [weak self] _ in
++                guard let self else { return }
++                NGStore.shared.update(self.account) { $0.giftPaneEnabled.toggle() }
++                self.refresh()
++            }
++        ])
++        show(["Все подарки", "В профиле", "Закреплены", "Скрытые"], selected: filter) { [weak self] index in
++            self?.filter = index
++            self?.refresh()
++        }
++        let gifts: [NGGift]
++        switch filter {
++        case 1: gifts = settings.publicGifts
++        case 2: gifts = settings.publicGifts.filter(\.pinned)
++        case 3: gifts = settings.gifts.filter(\.hidden)
++        default: gifts = settings.publicGifts + settings.gifts.filter(\.hidden)
++        }
++        grid.entries = gifts.compactMap { saved in
++            guard let item = saved.ngStarGift else { return nil }
++            return NGGrid.Entry(item: item, saved: saved)
++        }
++        grid.empty(settings.gifts.isEmpty ? "Здесь появятся подарки,\nкоторые вы добавите на этом устройстве." : "В этом разделе пока пусто")
++    }
++
++    override func select(_ entry: NGGrid.Entry) {
++        navigationController?.pushViewController(NGDetail(context: context, entry: entry), animated: true)
++    }
++}
++
++final class NGCatalogueController: NGGridController, UISearchResultsUpdating {
++    private var source: [StarGift] = []
++    private var filter = 0
++    private var loading = true
++    private let requests = DisposableSet()
++    private let search = UISearchController(searchResultsController: nil)
++
++    init(context: AccountContext) {
++        super.init(context: context, layout: .catalog)
++        title = "Купить подарок"
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        definesPresentationContext = true
++        search.searchResultsUpdater = self
++        search.obscuresBackgroundDuringPresentation = false
++        search.searchBar.placeholder = "Название коллекции"
++        navigationItem.searchController = search
++        navigationItem.hidesSearchBarWhenScrolling = true
++        grid.empty("Загружаем подарки Telegram…")
++        requests.add((context.engine.payments.cachedStarGifts() |> deliverOnMainQueue).start(next: { [weak self] gifts in
++            guard let self, let gifts else { return }
++            self.loading = false
++            self.source = gifts
++            self.refresh()
++        }))
++        requests.add(context.engine.payments.keepStarGiftsUpdated().start())
++        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
++            guard let self, self.loading else { return }
++            self.loading = false
++            self.refresh()
++        }
++    }
++
++    override func viewWillAppear(_ animated: Bool) {
++        super.viewWillAppear(animated)
++        let balance = data.stars ?? context.starsContext?.currentState?.balance.value ?? 0
++        let label = UILabel()
++        label.numberOfLines = 2
++        label.textAlignment = .right
++        label.font = .systemFont(ofSize: 12, weight: .semibold)
++        label.text = "Локально\n⭐️ " + NGNumber.grouped(balance)
++        label.adjustsFontSizeToFitWidth = true
++        label.minimumScaleFactor = 0.6
++        label.frame = CGRect(x: 0, y: 0, width: 88, height: 40)
++        navigationItem.rightBarButtonItem = UIBarButtonItem(customView: label)
++        refresh()
++    }
++
++    func updateSearchResults(for searchController: UISearchController) { refresh() }
++
++    private func refresh() {
++        show(["Все", "Коллекционные", "Обычные"], selected: filter) { [weak self] index in
++            self?.filter = index
++            self?.refresh()
++            self?.grid.setContentOffset(.zero, animated: false)
++        }
++        let term = (search.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
++        grid.entries = source.compactMap { item in
++            if (filter == 1 && !item.ngIsCollectible) || (filter == 2 && item.ngIsCollectible) { return nil }
++            guard term.isEmpty || item.ngTitle.localizedStandardContains(term) else { return nil }
++            return NGGrid.Entry(item: item)
++        }
++        grid.empty(loading ? "Загружаем подарки Telegram…" : (source.isEmpty ? "Каталог пока недоступен.\nПроверьте подключение и откройте его снова." : "Ничего не найдено"))
++    }
++
++    override func select(_ entry: NGGrid.Entry) {
++        search.isActive = false
++        if entry.item.ngIsCollectible, case let .generic(gift) = entry.item {
++            navigationController?.pushViewController(NGMarket(context: context, base: gift), animated: true)
++        } else {
++            navigationController?.pushViewController(NGDetail(context: context, entry: entry), animated: true)
++        }
++    }
++
++    deinit { requests.dispose() }
++}
+diff --git a/submodules/NesquikGramMod/Gifts/Market.swift b/submodules/NesquikGramMod/Gifts/Market.swift
+new file mode 100644
+index 0000000..eba1bf8
+--- /dev/null
++++ b/submodules/NesquikGramMod/Gifts/Market.swift
+@@ -0,0 +1,255 @@
++import UIKit
++import TelegramCore
++import AccountContext
++import NesquikGramMod
++
++private typealias Key = ResaleGiftsContext.Attribute
++
++final class NGMarket: NGGridController {
++    private let series: NGSeries
++    private var selectedKeys: [NGKind: Set<Key>] = [:]
++    private var sorting: ResaleGiftsContext.Sorting = .value
++    private var buttons: [NGKind: UIButton] = [:]
++    private var titleStack = UIStackView()
++    private let name = UILabel()
++    private let count = UILabel()
++    private var paginating = false
++    private var previousItems: [StarGift] = []
++
++    init(context: AccountContext, base: StarGift.Gift) {
++        self.series = NGSeries(context: context, gift: base)
++        super.init(context: context, layout: .market)
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        name.font = .systemFont(ofSize: 17, weight: .semibold)
++        name.adjustsFontSizeToFitWidth = true
++        name.minimumScaleFactor = 0.72
++        count.font = .systemFont(ofSize: 12.5)
++        count.textColor = .secondaryLabel
++        titleStack.axis = .vertical
++        titleStack.alignment = .center
++        titleStack.addArrangedSubview(name)
++        titleStack.addArrangedSubview(count)
++        navigationItem.titleView = titleStack
++        navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "plus"), style: .plain, target: self, action: #selector(original))
++        navigationItem.rightBarButtonItem?.accessibilityLabel = "Добавить исходный подарок"
++        let sort = ngPill("Цена ↑")
++        sort.menu = UIMenu(children: [("Цена ↑", ResaleGiftsContext.Sorting.value), ("Номер", .number), ("Дата", .date)].map { title, value in
++            UIAction(title: title) { [weak self, weak sort] _ in
++                guard let self else { return }
++                self.sorting = value
++                sort?.configuration?.title = title
++                self.series.listings.updateSorting(value)
++                self.grid.setContentOffset(.zero, animated: false)
++                self.view.setNeedsLayout()
++            }
++        })
++        sort.showsMenuAsPrimaryAction = true
++        filters.addArrangedSubview(sort)
++        for kind in NGKind.allCases {
++            let item = ngPill(kind.name)
++            item.configuration?.image = UIImage(systemName: "chevron.up.chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
++            item.configuration?.imagePlacement = .trailing
++            item.configuration?.imagePadding = 5
++            item.addAction(UIAction { [weak self, weak item] _ in
++                guard let item else { return }
++                self?.filter(kind, from: item)
++            }, for: .touchUpInside)
++            filters.addArrangedSubview(item)
++            buttons[kind] = item
++        }
++        bottom("Выбрать модель и номер") { [weak self] in self?.customize(nil) }
++        grid.loadMore = { [weak self] in
++            guard let self, self.series.canLoad, !self.paginating else { return }
++            self.paginating = true
++            self.series.listings.loadMore()
++        }
++        series.onUpdate = { [weak self] in self?.reload() }
++        reload()
++        series.start()
++    }
++
++    private func reload() {
++        name.text = series.title
++        count.text = series.count.map { "Предложений · " + NGNumber.grouped(Int64($0)) } ?? "Коллекция Telegram"
++        titleStack.sizeToFit()
++        if previousItems != series.items {
++            previousItems = series.items
++            grid.entries = previousItems.map { NGGrid.Entry(item: $0) }
++        }
++        if !series.busy { paginating = false }
++        let noVariants = !series.isComplete && selectedKeys.isEmpty
++        let absent = noVariants ? "Нет данных о вариантах.\nМожно добавить исходный подарок." : "Нет подходящих предложений.\nИзмените фильтры или соберите свой вариант."
++        grid.empty(series.busy ? "Загрузка…" : absent)
++        for (kind, button) in buttons {
++            let active = selectedKeys[kind] != nil
++            button.isEnabled = series.options[kind]?.isEmpty == false
++            button.configuration?.baseForegroundColor = active ? NGStore.shared.appearance.accent.color : .label
++            button.configuration?.baseBackgroundColor = active ? NGStore.shared.appearance.accent.color : .secondaryLabel
++        }
++        cta?.configuration?.title = noVariants && !series.busy ? "Добавить исходный подарок" : "Выбрать модель и номер"
++        cta?.isEnabled = series.isComplete || !series.busy
++    }
++
++    @objc private func original() {
++        navigationController?.pushViewController(NGDetail(context: context, entry: NGGrid.Entry(item: .generic(series.base))), animated: true)
++    }
++
++    override func select(_ entry: NGGrid.Entry) { customize(entry.item) }
++
++    private func customize(_ item: StarGift?) {
++        guard series.isComplete else {
++            if let item { navigationController?.pushViewController(NGDetail(context: context, entry: NGGrid.Entry(item: item)), animated: true) }
++            else { original() }
++            return
++        }
++        var initial: [NGKind: NGOption] = [:]
++        for kind in NGKind.allCases {
++            let picked = selectedKeys[kind]
++            initial[kind] = item?.ngAttributes.first(where: { $0.kind == kind }) ??
++                series.options[kind]?.first(where: { option in picked?.contains(option.key) ?? true }) ??
++                series.options[kind]?.first
++        }
++        var number: Int32 = 1
++        if let item, case let .unique(gift) = item { number = gift.number }
++        let v = NGDesigner(context: context, series: series, selection: initial, number: number, price: item?.ngPrice)
++        navigationController?.pushViewController(v, animated: true)
++    }
++
++    private func filter(_ kind: NGKind, from button: UIButton) {
++        let options = (series.options[kind] ?? []).sorted {
++            let lhs = series.counts[$0.key] ?? 0
++            let rhs = series.counts[$1.key] ?? 0
++            return lhs == rhs ? $0.name < $1.name : lhs > rhs
++        }
++        let v = NGOptionPicker(context: context, kind: kind, options: options, counts: series.counts,
++                               selected: selectedKeys[kind] ?? Set(options.map(\.key))) { [weak self] selection in
++            guard let self else { return }
++            self.selectedKeys[kind] = selection.count == options.count ? nil : selection
++            let keys = NGKind.allCases.flatMap { self.selectedKeys[$0].map(Array.init) ?? [] }
++            self.series.listings.updateFilterAttributes(keys)
++            self.grid.setContentOffset(.zero, animated: false)
++            self.reload()
++        }
++        let nav = UINavigationController(rootViewController: v)
++        nav.modalPresentationStyle = .popover
++        nav.preferredContentSize = CGSize(width: 350, height: 465)
++        nav.popoverPresentationController?.sourceView = button
++        nav.popoverPresentationController?.sourceRect = button.bounds
++        if let sheet = nav.popoverPresentationController?.adaptiveSheetPresentationController {
++            sheet.detents = [.medium(), .large()]
++            sheet.prefersGrabberVisible = true
++            sheet.preferredCornerRadius = 28
++        }
++        present(nav, animated: true)
++    }
++}
++
++final class NGOptionPicker: UITableViewController, UISearchResultsUpdating {
++    private let context: AccountContext
++    private let options: [NGOption]
++    private let counts: [ResaleGiftsContext.Attribute: Int32]
++    private var visible: [NGOption]
++    private var selection: Set<ResaleGiftsContext.Attribute>
++    private let done: (Set<ResaleGiftsContext.Attribute>) -> Void
++    private let single: Bool
++    private let search = UISearchController(searchResultsController: nil)
++
++    init(context: AccountContext, kind: NGKind, options: [NGOption],
++         counts: [ResaleGiftsContext.Attribute: Int32], selected: Set<ResaleGiftsContext.Attribute>, single: Bool = false,
++         done: @escaping (Set<ResaleGiftsContext.Attribute>) -> Void) {
++        self.context = context
++        self.options = options
++        self.visible = options
++        self.counts = counts
++        self.selection = selected
++        self.done = done
++        self.single = single
++        super.init(style: .plain)
++        title = kind.name
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        tableView.backgroundColor = .clear
++        tableView.backgroundView = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
++        tableView.separatorStyle = .none
++        tableView.rowHeight = 48
++        tableView.keyboardDismissMode = .onDrag
++        definesPresentationContext = true
++        search.obscuresBackgroundDuringPresentation = false
++        search.searchResultsUpdater = self
++        search.searchBar.placeholder = "Поиск"
++        navigationItem.searchController = search
++        navigationItem.hidesSearchBarWhenScrolling = false
++        if !single {
++            navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Все", style: .plain, target: self, action: #selector(all))
++            navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Готово", style: .done, target: self, action: #selector(apply))
++        }
++    }
++
++    @objc private func all() {
++        selection = Set(options.map(\.key))
++        tableView.reloadData()
++    }
++
++    @objc private func apply() {
++        search.isActive = false
++        done(selection)
++        dismiss(animated: true)
++    }
++
++    func updateSearchResults(for searchController: UISearchController) {
++        let text = searchController.searchBar.text ?? ""
++        visible = text.isEmpty ? options : options.filter { $0.name.localizedStandardContains(text) }
++        tableView.reloadData()
++    }
++
++    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { visible.count }
++
++    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
++        let cell = tableView.dequeueReusableCell(withIdentifier: "option") ?? UITableViewCell(style: .value1, reuseIdentifier: "option")
++        cell.backgroundColor = .clear
++        let value = visible[indexPath.row]
++        let preview: NGGiftFace
++        if let view = cell.contentView.viewWithTag(33) as? NGGiftFace {
++            preview = view
++        } else {
++            preview = NGGiftFace(frame: CGRect(x: 14, y: 7, width: 34, height: 34))
++            preview.tag = 33
++            preview.isUserInteractionEnabled = false
++            cell.contentView.addSubview(preview)
++        }
++        preview.option(context, value)
++        cell.indentationLevel = 1
++        cell.indentationWidth = 42
++        cell.textLabel?.text = value.name
++        cell.textLabel?.adjustsFontSizeToFitWidth = true
++        cell.textLabel?.minimumScaleFactor = 0.7
++        cell.detailTextLabel?.text = single ? value.frequency : (counts[value.key].map { "\( $0 )" } ?? value.frequency)
++        cell.detailTextLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
++        cell.accessoryType = selection.contains(value.key) ? .checkmark : .none
++        return cell
++    }
++
++    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
++        let option = visible[indexPath.row]
++        tableView.deselectRow(at: indexPath, animated: true)
++        if single {
++            search.isActive = false
++            done([option.key])
++            navigationController?.popViewController(animated: true)
++        } else {
++            if selection.contains(option.key) {
++                if selection.count == 1 { all() } else { selection.remove(option.key) }
++            } else {
++                selection.insert(option.key)
++            }
++            tableView.reloadData()
++        }
++    }
++}
+diff --git a/submodules/NesquikGramMod/Gifts/Profile.swift b/submodules/NesquikGramMod/Gifts/Profile.swift
+new file mode 100644
+index 0000000..51ea915
+--- /dev/null
++++ b/submodules/NesquikGramMod/Gifts/Profile.swift
+@@ -0,0 +1,118 @@
++import UIKit
++import TelegramCore
++import AccountContext
++import NesquikGramMod
++
++public extension NGGiftLibrary {
++    // A view model for the native icon layer. Kept outside the engine and its
++    // mutable collection. The independent UUID is also used for VoiceOver taps.
++    static func cover(_ settings: NGValues?) -> [(UUID, ProfileGiftsContext.State.StarGift)] {
++        guard let settings, settings.giftPaneEnabled else { return [] }
++        return settings.publicGifts.filter(\.pinned).prefix(12).compactMap { saved in
++            guard let item = saved.ngStarGift else { return nil }
++            let display = ProfileGiftsContext.State.StarGift(
++                gift: item, reference: nil, fromPeer: nil, date: 0, text: nil, entities: nil,
++                nameHidden: true, savedToProfile: true, pinnedToTop: true, convertStars: nil,
++                canUpgrade: false, canExportDate: nil, upgradeStars: nil, transferStars: nil,
++                canTransferDate: nil, canResaleDate: nil, collectionIds: nil, prepaidUpgradeHash: nil,
++                upgradeSeparate: false, dropOriginalDetailsStars: nil, number: nil, isRefunded: false, canCraftAt: nil)
++            return (saved.id, display)
++        }
++    }
++
++    static func show(_ id: UUID, context: AccountContext, from source: UIView) {
++        let account = context.account.id.int64
++        guard NGStore.shared.account == account, let saved = NGStore.shared.read(account).publicGifts.first(where: { $0.id == id }),
++              let item = saved.ngStarGift else { return }
++        let controller = NGDetail(context: context, entry: NGGrid.Entry(item: item, saved: saved))
++        NGPresentation.show(controller, from: source)
++    }
++}
++
++/// Render visible local rows above the native list. The native list keeps its
++/// own hit testing, references, pagination, collections and reordering rules.
++public final class NGProfileGiftRows: UIView {
++    private let context: AccountContext
++    private var cells: [UUID: NGGiftFace] = [:]
++    private var observation: NGObservation?
++    private var gifts: [NGGift] = []
++    private let title = UIButton(type: .system)
++    public var onUpdate: (() -> Void)?
++
++    public init(context: AccountContext) {
++        self.context = context
++        super.init(frame: .zero)
++        title.setTitle("Мои подарки  ›", for: .normal)
++        title.contentHorizontalAlignment = .leading
++        title.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
++        title.setTitleColor(.secondaryLabel, for: .normal)
++        title.addAction(UIAction { [weak self] _ in
++            guard let self else { return }
++            NGGiftLibrary.present(context: self.context, from: self)
++        }, for: .touchUpInside)
++        addSubview(title)
++        read()
++        observation = NGObservation { [weak self] note in
++            guard let self, note.userInfo?["id"] as? Int64 == self.context.account.id.int64,
++                  note.userInfo?["gifts"] as? Bool == true else { return }
++            self.read()
++            self.onUpdate?()
++        }
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    private func read() {
++        let values = NGStore.shared.read(context.account.id.int64)
++        let next = values.giftPaneEnabled ? values.publicGifts : []
++        let byId = Dictionary(next.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
++        for item in gifts where byId[item.id] != item {
++            cells.removeValue(forKey: item.id)?.removeFromSuperview()
++        }
++        gifts = next
++    }
++
++    public func place(top: CGFloat, width: CGFloat, inset: CGFloat, visible: CGRect, enabled: Bool) -> CGFloat {
++        isHidden = !enabled || gifts.isEmpty
++        if isHidden {
++            for face in cells.values { face.removeFromSuperview() }
++            cells.removeAll()
++            return 0
++        }
++        let left = inset + 16
++        let gap: CGFloat = 10
++        let columns = max(3, Int(floor((width - 2 * left + gap) / 135)))
++        let side = max(1, floor((width - left * 2 - gap * CGFloat(columns - 1)) / CGFloat(columns)))
++        let rows = (gifts.count + columns - 1) / columns
++        let height = CGFloat(rows) * (side + gap) + 35
++        frame = CGRect(x: 0, y: top, width: width, height: height)
++        title.frame = CGRect(x: left, y: 0, width: max(0, width - left * 2), height: 34)
++        let active = visible.offsetBy(dx: 0, dy: -top).insetBy(dx: 0, dy: -side)
++        var needed: Set<UUID> = []
++        let start = max(0, Int(floor((active.minY - 35) / (side + gap)))) * columns
++        let end = min(gifts.count, max(start, Int(ceil((active.maxY - 35) / (side + gap))) * columns))
++        if start < end {
++            for index in start ..< end {
++                let saved = gifts[index]
++                let rect = CGRect(x: left + CGFloat(index % columns) * (side + gap),
++                                  y: 35 + CGFloat(index / columns) * (side + gap), width: side, height: side)
++                needed.insert(saved.id)
++                if let face = cells[saved.id] {
++                    face.frame = rect
++                } else if let gift = saved.ngStarGift {
++                    let face = NGGiftFace(frame: rect)
++                    face.display(context, item: gift, saved: saved)
++                    face.addAction(UIAction { [weak self] _ in
++                        guard let self else { return }
++                        NGGiftLibrary.show(saved.id, context: self.context, from: self)
++                    }, for: .touchUpInside)
++                    cells[saved.id] = face
++                    addSubview(face)
++                }
++            }
++        }
++        for id in Array(cells.keys) where !needed.contains(id) {
++            cells.removeValue(forKey: id)?.removeFromSuperview()
++        }
++        return height
++    }
++}
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoCoverComponent/Sources/PeerInfoGiftsCoverComponent.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoCoverComponent/Sources/PeerInfoGiftsCoverComponent.swift
+index c934a5c..f6632b7 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoCoverComponent/Sources/PeerInfoGiftsCoverComponent.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoCoverComponent/Sources/PeerInfoGiftsCoverComponent.swift
+@@ -34,6 +34,8 @@ public final class PeerInfoGiftsCoverComponent: Component {
+     /// Keeps the icons off the navigation buttons and out of a side strip (iPhone Duo).
+     public let sideInsets: PeerInfoSideInsets
+     public let bottomHeight: CGFloat
++    private let localIcons: [(UUID, ProfileGiftsContext.State.StarGift)]
++    private let localAction: ((UUID) -> Void)?
+     public let action: (ProfileGiftsContext.State.StarGift) -> Void
+     
+     public init(
+@@ -52,6 +54,8 @@ public final class PeerInfoGiftsCoverComponent: Component {
+         titleCenterX: CGFloat?,
+         sideInsets: PeerInfoSideInsets,
+         bottomHeight: CGFloat,
++        localIcons: [(UUID, ProfileGiftsContext.State.StarGift)] = [],
++        localAction: ((UUID) -> Void)? = nil,
+         action: @escaping (ProfileGiftsContext.State.StarGift) -> Void
+     ) {
+         self.context = context
+@@ -69,11 +73,13 @@ public final class PeerInfoGiftsCoverComponent: Component {
+         self.titleCenterX = titleCenterX
+         self.sideInsets = sideInsets
+         self.bottomHeight = bottomHeight
++        self.localIcons = localIcons
++        self.localAction = localAction
+         self.action = action
+     }
+     
+     public static func ==(lhs: PeerInfoGiftsCoverComponent, rhs: PeerInfoGiftsCoverComponent) -> Bool {
+-        if lhs.context !== rhs.context {
++        if lhs.context !== rhs.context || lhs.localIcons.map({ $0.0 }) != rhs.localIcons.map({ $0.0 }) {
+             return false
+         }
+         if lhs.peerId != rhs.peerId {
+@@ -174,9 +180,10 @@ public final class PeerInfoGiftsCoverComponent: Component {
+                 return
+             }
+             let location = gestureRecognizer.location(in: self)
+-            for (_, iconLayer) in self.iconLayers {
++            for (id, iconLayer) in self.iconLayers {
+                 if iconLayer.frame.contains(location) {
+-                    component.action(iconLayer.gift)
++                    if let uuid = id.base as? UUID { component.localAction?(uuid) }
++                    else { component.action(iconLayer.gift) }
+                     break
+                 }
+             }
+@@ -214,7 +221,8 @@ public final class PeerInfoGiftsCoverComponent: Component {
+                         guard let self, let component = self.component else {
+                             return false
+                         }
+-                        component.action(starGift)
++                        if let uuid = id.base as? UUID { component.localAction?(uuid) }
++                        else { component.action(starGift) }
+                         return true
+                     }
+                     elements.append((iconLayer.frame, element))
+@@ -292,7 +300,8 @@ public final class PeerInfoGiftsCoverComponent: Component {
+                     
+             let iconSize = CGSize(width: 32.0, height: 32.0)
+             
+-            let giftIds = self.gifts.map { gift in
++            let displayGifts = component.localIcons.map { $0.1 } + self.gifts
++            let giftIds = displayGifts.map { gift in
+                 if case let .unique(gift) = gift.gift {
+                     return gift.id
+                 } else {
+@@ -364,12 +373,14 @@ public final class PeerInfoGiftsCoverComponent: Component {
+                                                                           
+             var validIds = Set<AnyHashable>()
+             var index = 0
+-            for gift in self.gifts.prefix(12) {
++            for gift in displayGifts.prefix(12) {
+                 guard index < self.iconPositions.count else {
+                     break
+                 }
+                 let id: AnyHashable
+-                if case let .unique(uniqueGift) = gift.gift {
++                if index < component.localIcons.count {
++                    id = component.localIcons[index].0
++                } else if case let .unique(uniqueGift) = gift.gift {
+                     id = uniqueGift.slug
+                 } else {
+                     id = index
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/BUILD b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/BUILD
+index bb64192..e373e20 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/BUILD
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/BUILD
+@@ -10,6 +10,7 @@ swift_library(
+         "-warnings-as-errors",
+     ],
+     deps = [
++        "//submodules/NesquikGramMod",
+         "//submodules/SSignalKit/SwiftSignalKit",
+         "//submodules/TelegramCore",
+         "//submodules/AccountContext",
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift
+index 31b6b81..4a4a1e5 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import UIKit
++import NesquikGramMod
+ import TelegramCore
+ import SwiftSignalKit
+ import AccountContext
+@@ -1594,7 +1595,24 @@ public func peerInfoScreenData(
+             }
+ 
+             let forcedLinkedCommunityId = Atomic<EnginePeer.Id?>(value: nil)
+-            
++            let ngHasGifts: Signal<Bool, NoError>
++            if isMyProfile && peerId == context.account.peerId {
++                let account = context.account.id.int64
++                ngHasGifts = Signal { subscriber in
++                    let read = {
++                        let values = NGStore.shared.read(account)
++                        subscriber.putNext(values.giftPaneEnabled && !values.publicGifts.isEmpty)
++                    }
++                    let observer = NGObservation { note in
++                        if note.userInfo?["id"] as? Int64 == account, note.userInfo?["gifts"] as? Bool == true { read() }
++                    }
++                    read()
++                    return ActionDisposable { withExtendedLifetime(observer) {} }
++                } |> distinctUntilChanged
++            } else {
++                ngHasGifts = .single(false)
++            }
++
+             return combineLatest(
+                 context.account.viewTracker.peerView(peerId, updateData: true),
+                 peerInfoAvailableMediaPanes(context: context, peerId: peerId, chatLocation: chatLocation, isMyProfile: isMyProfile, chatLocationContextHolder: chatLocationContextHolder, sharedMediaFromForumTopic: sharedMediaFromForumTopic),
+@@ -1617,17 +1635,16 @@ public func peerInfoScreenData(
+                 premiumGiftOptions,
+                 webAppPermissions,
+                 savedMusicContext.state,
+-                combineLatest(businessConnectedBot, walletBalance, agentState)
++                combineLatest(businessConnectedBot, walletBalance, agentState, ngHasGifts)
+             )
+             |> mapToSignal { peerView, availablePanes, globalNotificationSettings, encryptionKeyFingerprint, status, hasStories, hasStoryArchive, recommendedBots, accountIsPremium, savedMessagesPeer, hasSavedMessagesChats, hasSavedMessages, hasSavedMessageTags, hasBotPreviewItems, personalChannel, privacySettings, starsRevenueContextAndState, revenueContextAndState, premiumGiftOptions, webAppPermissions, savedMusicState, businessConnectedBotAndWalletBalanceAndAgentState -> Signal<PeerInfoScreenData, NoError> in
+-                let (businessConnectedBot, walletBalance, agentState) = businessConnectedBotAndWalletBalanceAndAgentState
++                let (businessConnectedBot, walletBalance, agentState, ngDisplay) = businessConnectedBotAndWalletBalanceAndAgentState
+                 var availablePanes = availablePanes
+                 if isMyProfile {
+                     availablePanes?.insert(.stories, at: 0)
+-                    if availablePanes != nil, profileGiftsContext != nil, let cachedData = peerView.cachedData as? CachedUserData {
+-                        if let starGiftsCount = cachedData.starGiftsCount, starGiftsCount > 0 {
+-                            availablePanes?.insert(.gifts, at: 1)
+-                        }
++                    if availablePanes != nil, profileGiftsContext != nil,
++                       ngDisplay || ((peerView.cachedData as? CachedUserData)?.starGiftsCount ?? 0) > 0 {
++                        availablePanes?.insert(.gifts, at: 1)
+                     }
+                     if let hasStoryArchive, hasStoryArchive {
+                         availablePanes?.append(.storyArchive)
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/BUILD b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/BUILD
+index 422acfb..f675daf 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/BUILD
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/BUILD
+@@ -10,6 +10,8 @@ swift_library(
+         "-warnings-as-errors",
+     ],
+     deps = [
++        "//submodules/NesquikGramMod:Gifts",
++        "//submodules/NesquikGramMod",
+         "//submodules/UrlWhitelist",
+         "//submodules/TelegramUI/Components/NavigationBarNode",
+         "//submodules/TelegramUI/Components/NavigationBarComponent",
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
+index e0f1b15..89fb5c4 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
+@@ -1,5 +1,7 @@
+ import Foundation
+ import UIKit
++import NesquikGramMod
++import NesquikGramGifts
+ import AsyncDisplayKit
+ import Display
+ import TelegramCore
+@@ -94,6 +96,28 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+     private let isPremiumDisabled: Bool
+     private weak var controller: PeerInfoScreenImpl?
+     private var presentationData: PresentationData?
++    private var ngEntrance: NGEntrance?
++    private var ngSettingsObservation: NGObservation?
++    private var ngCanOpen: Bool {
++        (self.isSettings || self.isMyProfile) && self.peer?.id == self.context.account.peerId &&
++            self.state?.isEditing != true && NGStore.shared.account == self.context.account.id.int64
++    }
++
++    private func ngTitleContains(_ point: CGPoint) -> Bool {
++        guard self.ngCanOpen, let node = self.titleNode.stateNode(forKey: self.isAvatarExpanded ? TitleNodeStateExpanded : TitleNodeStateRegular) else { return false }
++        let rect = node.view.convert(node.view.bounds, to: self.view)
++        return !rect.isEmpty && rect.insetBy(dx: -6, dy: -6).contains(point)
++    }
++
++    private func ngOpen() {
++        guard self.ngCanOpen else { return }
++        let context = self.context
++        let controller = NGSettingsController(account: context.account.id.int64, realStars: context.starsContext?.currentState?.balance.value ?? 0, openGifts: { owner in
++            NGGiftLibrary.open(context: context, from: owner)
++        })
++        NGPresentation.show(controller, from: self.view)
++    }
++
+     private var state: PeerInfoState?
+     private var peer: EnginePeer?
+     private var threadData: MessageHistoryThreadData?
+@@ -420,8 +444,22 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+         self.addSubnode(self.searchContainer)
+         self.addSubnode(self.searchBarContainer)
+         
++        if self.isSettings || self.isMyProfile {
++            self.ngEntrance = NGEntrance(in: self.view, titleHit: { [weak self] point in
++                self?.ngTitleContains(point) ?? false
++            }, enabled: { [weak self] in self?.ngCanOpen ?? false }, open: { [weak self] in self?.ngOpen() })
++            self.ngSettingsObservation = NGObservation { [weak self] notification in
++                guard let self, notification.userInfo?["id"] as? Int64 == self.context.account.id.int64 else { return }
++                self.requestUpdateLayout?(false)
++            }
++        }
+         self.avatarListNode.avatarContainerNode.tapped = { [weak self] in
+-            self?.initiateAvatarExpansion(gallery: false, first: false)
++            guard let self else { return }
++            if let entrance = self.ngEntrance {
++                entrance.avatar { [weak self] in self?.initiateAvatarExpansion(gallery: false, first: false) }
++            } else {
++                self.initiateAvatarExpansion(gallery: false, first: false)
++            }
+         }
+         self.avatarListNode.avatarContainerNode.contextAction = { [weak self] node, gesture in
+             self?.displayAvatarContextMenu?(node, gesture)
+@@ -691,9 +729,12 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+             backgroundCoverSubject = nil
+         }
+         
++        let ngProfile = (self.isSettings || self.isMyProfile) && peer?.id == self.context.account.peerId ? NGStore.shared.read(self.context.account.id.int64) : nil
+         let currentSavedMusic = self.profileMusic(peer: peer, screenData: screenData)
+         let currentWalletBalance: Int64?
+-        if !self.isSettings, let balance = (screenData?.cachedData as? CachedUserData)?.walletCard?.balance, balance >= 100_000_000 {
++        if !self.isSettings, ngProfile?.gram != nil {
++            currentWalletBalance = 0
++        } else if !self.isSettings, let balance = (screenData?.cachedData as? CachedUserData)?.walletCard?.balance, balance >= 100_000_000 {
+             currentWalletBalance = balance
+         } else {
+             currentWalletBalance = nil
+@@ -728,6 +769,10 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+             if peer.isVerified {
+                 credibilityIcon = .verified
+             }
++            if let ngProfile, !peer.isFake && !peer.isScam {
++                if ngProfile.premium && !peer.isVerified { credibilityIcon = .premium }
++                if ngProfile.verified && !peer.isVerified { verifiedIcon = .verified }
++            }
+             if let verificationIconFileId = peer.verificationIconFileId {
+                 verifiedIcon = .emojiStatus(PeerEmojiStatus(content: .emoji(fileId: verificationIconFileId), expirationDate: nil))
+             }
+@@ -1270,8 +1315,8 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+         var panelSubtitleString: (text: String, attributes: MultiScaleTextState.Attributes)?
+         let usernameString: (text: String, attributes: MultiScaleTextState.Attributes)
+         if let peer = peer {
+-            isPremium = peer.isPremium
+-            isVerified = peer.isVerified
++            isPremium = peer.isPremium || ngProfile?.premium == true
++            isVerified = peer.isVerified || ngProfile?.verified == true
+             isFake = peer.isFake || peer.isScam
+         }
+         
+@@ -1314,7 +1359,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+             smallTitleAttributes = MultiScaleTextState.Attributes(font: Font.medium(28.0), color: .white, shadowColor: titleShadowColor)
+             
+             if self.isSettings, case let .user(user) = peer {
+-                var subtitle = formatPhoneNumber(context: self.context, number: user.phone ?? "")
++                var subtitle = ngProfile?.phone ?? formatPhoneNumber(context: self.context, number: user.phone ?? "")
+                 
+                 if let mainUsername = user.addressName, !mainUsername.isEmpty {
+                     subtitle = "\(subtitle) • @\(mainUsername)"
+@@ -1328,7 +1373,9 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+                 let subtitleColor: UIColor
+                 subtitleColor = .white
+                 
+-                subtitleStringText = presentationData.strings.Presence_online
++                var details = [ngProfile?.phone ?? presentationData.strings.Presence_online]
++                if let stars = ngProfile?.stars { details.append("★ " + NGNumber.grouped(stars)) }
++                subtitleStringText = details.joined(separator: " · ")
+                 subtitleAttributes = MultiScaleTextState.Attributes(font: Font.regular(17.0), color: subtitleColor)
+                 smallSubtitleAttributes = MultiScaleTextState.Attributes(font: Font.regular(16.0), color: .white, shadowColor: titleShadowColor)
+                 
+@@ -2542,6 +2589,11 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+                     titleCenterX: hasStrip ? titleFrame.midX : nil,
+                     sideInsets: sideInsets,
+                     bottomHeight: !buttonKeys.isEmpty ? 81.0 : 30.0,
++                    localIcons: NGGiftLibrary.cover(ngProfile),
++                    localAction: { [weak self] id in
++                        guard let self else { return }
++                        NGGiftLibrary.show(id, context: self.context, from: self.view)
++                    },
+                     action: { [weak self] gift in
+                         guard let self, case let .unique(gift) = gift.gift else {
+                             return
+@@ -2621,7 +2673,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+                 self.walletBalance = componentView
+                 return componentView
+             }()
+-            let formattedBalance = formatTonAmountText(currentWalletBalance, dateTimeFormat: presentationData.dateTimeFormat, maxDecimalPositions: 2)
++            let formattedBalance = ngProfile?.gram.map { NGNumber.amount($0, compact: true).replacingOccurrences(of: ",", with: presentationData.dateTimeFormat.decimalSeparator) } ?? formatTonAmountText(currentWalletBalance, dateTimeFormat: presentationData.dateTimeFormat, maxDecimalPositions: 2)
+             let decimalSeparator = presentationData.dateTimeFormat.decimalSeparator
+             let isOverlay = self.isAvatarExpanded || hasBackground
+             let primaryColor = isOverlay ? UIColor.white : presentationData.theme.list.itemPrimaryTextColor
+@@ -3000,6 +3052,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+             return result
+         }
+         
++        if self.ngTitleContains(point) { return self.view }
+         if result == self.view || result == self.regularContentNode.view || result == self.editingContentNode.view {
+             return nil
+         }
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
+index 7dcf0dc..0d884df 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import UIKit
++import NesquikGramMod
+ import Display
+ import AccountContext
+ import TelegramPresentationData
+@@ -181,7 +182,8 @@ func infoItems(
+         }
+         
+         if let phone = user.phone {
+-            let formattedPhone = formatPhoneNumber(context: context, number: phone)
++            let displayNumber = isMyProfile && user.id == context.account.peerId ? NGStore.shared.read(context.account.id.int64).phone : nil
++            let formattedPhone = displayNumber ?? formatPhoneNumber(context: context, number: phone)
+             let label: String
+             if formattedPhone.hasPrefix("+888 ") {
+                 label = presentationData.strings.UserInfo_AnonymousNumberLabel
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
+index 939eafa..07f3a04 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import UIKit
++import NesquikGramMod
+ import Display
+ import AsyncDisplayKit
+ import TelegramCore
+@@ -7213,6 +7214,7 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+     
+     override public func viewDidDisappear(_ animated: Bool) {
+         super.viewDidDisappear(animated)
++        NGWeatherView.leave(self)
+         
+         if self.resetsHeaderExpansionOnDisappear {
+             self.resetsHeaderExpansionOnDisappear = false
+@@ -7304,6 +7306,7 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+     
+     override public func viewDidAppear(_ animated: Bool) {
+         super.viewDidAppear(animated)
++        NGWeatherView.enter(.profile, owner: self)
+         
+         DispatchQueue.main.async { [weak self] in
+             self?.didAppear = true
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
+index db6637d..10d961f 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import UIKit
++import NesquikGramMod
+ import Display
+ import AccountContext
+ import TelegramPresentationData
+@@ -157,7 +158,10 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
+         
+         if WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isAvailable {
+             let balanceText: NSAttributedString
+-            if let balance = settings.walletBalance, balance > 10_000_000 {
++            if let local = NGStore.shared.read(context.account.id.int64).gram {
++                let display = NGNumber.amount(local).replacingOccurrences(of: ",", with: presentationData.dateTimeFormat.decimalSeparator)
++                balanceText = tonAmountAttributedString(display, integralFont: Font.regular(presentationData.listsFontSize.itemListBaseFontSize), fractionalFont: Font.regular(13), color: presentationData.theme.list.itemSecondaryTextColor, decimalSeparator: presentationData.dateTimeFormat.decimalSeparator)
++            } else if let balance = settings.walletBalance, balance > 10_000_000 {
+                 var formattedLabel = formatTonAmountText(balance, dateTimeFormat: presentationData.dateTimeFormat)
+                 if let decimalRange = formattedLabel.range(of: presentationData.dateTimeFormat.decimalSeparator) {
+                     let fractionalDigitsCount = formattedLabel[decimalRange.upperBound...].count
+@@ -297,10 +301,11 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
+         }))
+     }
+     if let starsState = data.starsState {
+-        if !isPremiumDisabled || abs(starsState.balance.value) > 0 {
++        let localStars = NGStore.shared.read(context.account.id.int64).stars
++        if !isPremiumDisabled || abs(starsState.balance.value) > 0 || localStars != nil {
+             let balanceText: NSAttributedString
+-            if abs(starsState.balance.value) > 0 {
+-                let formattedLabel = formatStarsAmountText(starsState.balance, dateTimeFormat: presentationData.dateTimeFormat)
++            if abs(starsState.balance.value) > 0 || localStars != nil {
++                let formattedLabel = localStars.map(NGNumber.grouped) ?? formatStarsAmountText(starsState.balance, dateTimeFormat: presentationData.dateTimeFormat)
+                 let smallLabelFont = Font.regular(floor(presentationData.listsFontSize.itemListBaseFontSize / 17.0 * 13.0))
+                 let labelFont = Font.regular(presentationData.listsFontSize.itemListBaseFontSize)
+                 let labelColor = presentationData.theme.list.itemSecondaryTextColor
+@@ -484,7 +489,7 @@ func settingsEditingItems(data: PeerInfoScreenData?, state: PeerInfoState, conte
+     }
+     
+     if case let .user(user) = data.peer {
+-        items[.info]!.append(PeerInfoScreenDisclosureItem(id: ItemPhoneNumber, label: .text(user.phone.flatMap({ formatPhoneNumber(context: context, number: $0) }) ?? ""), text: presentationData.strings.Settings_PhoneNumber, icon: PresentationResourcesSettings.recentCalls, action: {
++        items[.info]!.append(PeerInfoScreenDisclosureItem(id: ItemPhoneNumber, label: .text(NGStore.shared.read(context.account.id.int64).phone ?? user.phone.flatMap({ formatPhoneNumber(context: context, number: $0) }) ?? ""), text: presentationData.strings.Settings_PhoneNumber, icon: PresentationResourcesSettings.recentCalls, action: {
+             interaction.openSettings(.phoneNumber)
+         }))
+     }
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/BUILD b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/BUILD
+index 3310326..c60bd1e 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/BUILD
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/BUILD
+@@ -10,6 +10,7 @@ swift_library(
+         "-warnings-as-errors",
+     ],
+     deps = [
++        "//submodules/NesquikGramMod:Gifts",
+         "//submodules/SSignalKit/SwiftSignalKit",
+         "//submodules/TelegramUI/Components/AlertComponent",
+         "//submodules/AsyncDisplayKit",
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
+index ce92654..37007c8 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
+@@ -1,5 +1,6 @@
+ import AsyncDisplayKit
+ import UIKit
++import NesquikGramGifts
+ import Display
+ import ComponentFlow
+ import TelegramCore
+@@ -97,6 +98,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+     /// through the layout's transition.
+     private var receivesPageColor = false
+     private let scrollNode: ASScrollNode
++    private var ngRows: NGProfileGiftRows?
+     private var giftsListView: GiftsListView
+     
+     private let tabSelector = ComponentView<Empty>()
+@@ -239,6 +241,12 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         self.scrollNode.view.contentInsetAdjustmentBehavior = .never
+         self.scrollNode.view.delegate = self
+         self.scrollNode.view.scrollsToTop = false
++        if self.peerId == self.context.account.peerId {
++            let rows = NGProfileGiftRows(context: self.context)
++            rows.onUpdate = { [weak self] in self?.updateScrolling(transition: .immediate) }
++            self.ngRows = rows
++            self.scrollNode.view.addSubview(rows)
++        }
+         
+         if let tabSelectorView = self.tabSelector.view {
+             self.scrollNode.view.insertSubview(self.giftsListView, aboveSubview: tabSelectorView)
+@@ -753,6 +761,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+                 })
+             }
+             
++            if let rows = self.ngRows {
++                topInset += rows.place(top: topInset, width: params.size.width, inset: params.sideInset, visible: visibleBounds, enabled: self.currentCollection == .all && !self.isReordering)
++            }
+             var contentHeight = self.giftsListView.updateScrolling(topInset: topInset, visibleBounds: visibleBounds, transition: transition)
+             
+             var bottomScrollInset: CGFloat = 0.0
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/BUILD b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/BUILD
+index 1028a87..c406302 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/BUILD
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/BUILD
+@@ -55,6 +55,7 @@ swift_library(
+         ":ProfileScreenBundle",
+     ],
+     deps = [
++        "//submodules/NesquikGramMod",
+         "//submodules/AccountContext",
+         "//submodules/AccountUtils",
+         "//submodules/CallListUI",
+diff --git a/submodules/TelegramUI/Components/Wallet/WalletScreen/BUILD b/submodules/TelegramUI/Components/Wallet/WalletScreen/BUILD
+index 03c7c2a..6ffa35d 100644
+--- a/submodules/TelegramUI/Components/Wallet/WalletScreen/BUILD
++++ b/submodules/TelegramUI/Components/Wallet/WalletScreen/BUILD
+@@ -12,6 +12,7 @@ swift_library(
+         "-warnings-as-errors",
+     ],
+     deps = [
++        "//submodules/NesquikGramMod",
+         "//submodules/LottieBinding",
+         "//submodules/TelegramUI/Components/LottieComponent",
+         "//submodules/AsyncDisplayKit",
