@@ -1,0 +1,881 @@
+diff --git a/Telegram/BUILD b/Telegram/BUILD
+index 5092781..20439f6 100644
+--- a/Telegram/BUILD
++++ b/Telegram/BUILD
+@@ -1803,7 +1803,7 @@ plist_fragment(
+     <key>CFBundleDevelopmentRegion</key>
+     <string>en</string>
+     <key>CFBundleDisplayName</key>
+-    <string>Telegram</string>
++    <string>Nesquik Gram</string>
+     <key>CFBundleIdentifier</key>
+     <string>{telegram_bundle_id}</string>
+     <key>CFBundleName</key>
+diff --git a/Telegram/Telegram-iOS/ar.lproj/InfoPlist.strings b/Telegram/Telegram-iOS/ar.lproj/InfoPlist.strings
+index 174276a..561735c 100644
+--- a/Telegram/Telegram-iOS/ar.lproj/InfoPlist.strings
++++ b/Telegram/Telegram-iOS/ar.lproj/InfoPlist.strings
+@@ -1,5 +1,5 @@
+ /* Localized versions of Info.plist keys */
+-"CFBundleDisplayName" = "تيليجرام";
++"CFBundleDisplayName" = "Nesquik Gram";
+ "NSContactsUsageDescription" = "سيقوم تيليجرام برفع جهات الاتصال الخاصة بك باستمرار إلى خوادم التخزين السحابية ذات التشفير العالي لتتمكن من التواصل مع أصدقائك من خلال جميع أجهزتك.";
+ "NSLocationWhenInUseUsageDescription" = "عندما ترغب في مشاركة مكانك مع أصدقائك، تيليجرام يحتاج لصلاحيات لعرض الخريطة لهم.";
+ "NSLocationAlwaysAndWhenInUseUsageDescription" = "عندما تختار أن تشارك مكانك بشكل حي مع أصدقائك في المحادثة، يحتاج تيليجرام إلى الوصول لموقعك في الخلفية حتى بعد إغلاق تيليجرام خلال فترة المشاركة.";
+diff --git a/Telegram/Telegram-iOS/ko.lproj/InfoPlist.strings b/Telegram/Telegram-iOS/ko.lproj/InfoPlist.strings
+index b692e0a..4e2a921 100644
+--- a/Telegram/Telegram-iOS/ko.lproj/InfoPlist.strings
++++ b/Telegram/Telegram-iOS/ko.lproj/InfoPlist.strings
+@@ -1,5 +1,5 @@
+ /* Localized versions of Info.plist keys */
+-"CFBundleDisplayName" = "텔레그램";
++"CFBundleDisplayName" = "Nesquik Gram";
+ "NSContactsUsageDescription" = "Telegram will continuously upload your contacts to its heavily encrypted cloud servers to let you connect with your friends across all your devices.";
+ "NSLocationWhenInUseUsageDescription" = "친구에게 회원님의 위치를 전송할 경우 위치를 지도에 표시하기 위해 텔레그램이 위치 정보에 접근할 수 있어야 합니다.";
+ "NSLocationAlwaysUsageDescription" = "친구에게 회원님의 위치를 전송할 경우 위치를 지도에 표시하기 위해 텔레그램이 위치 정보에 접근할 수 있어야 합니다. 애플워치에 위치 전송을 위해서도 필요합니다.";
+diff --git a/build-system/NesquikGram/test.sh b/build-system/NesquikGram/test.sh
+new file mode 100644
+index 0000000..bc51892
+--- /dev/null
++++ b/build-system/NesquikGram/test.sh
+@@ -0,0 +1,12 @@
++#!/bin/bash
++set -euo pipefail
++module=submodules/NesquikGramMod
++out="$(mktemp -d)"
++xcrun swiftc -swift-version 5 "$module/Sources/LocalData.swift" "$module/Tests/main.swift" -o "$out/check"
++"$out/check"
++sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
++xcrun swiftc -typecheck -swift-version 5 -parse-as-library -module-name NesquikGramMod -target arm64-apple-ios15.0 -sdk "$sdk" "$module"/Sources/*.swift
++if [[ -d "$module/Gifts" ]]; then
++    xcrun swiftc -frontend -parse -target arm64-apple-ios15.0 "$module"/Gifts/*.swift
++fi
++python3 -I build-system/NesquikGram/verify_ipa.py --self-test
+diff --git a/build-system/NesquikGram/verify_ipa.py b/build-system/NesquikGram/verify_ipa.py
+new file mode 100644
+index 0000000..8a30568
+--- /dev/null
++++ b/build-system/NesquikGram/verify_ipa.py
+@@ -0,0 +1,86 @@
++"""Verify the actual unsigned iPhone app in the downloaded IPA. No code is run."""
++import hashlib
++import pathlib
++import plistlib
++import re
++import struct
++import sys
++import zipfile
++
++
++def require(condition, reason):
++    if not condition:
++        raise ValueError(reason)
++
++
++def check_mach(data, kind):
++    require(len(data) >= 32, 'Truncated Mach-O')
++    magic, cpu, _, filetype, count, size, _, _ = struct.unpack_from('<8I', data)
++    require(magic == 0xfeedfacf and cpu == 0x0100000c, 'Expected thin arm64 Mach-O')
++    require(filetype == kind and 32 + size <= len(data), 'Unexpected binary type or size')
++    position = 32
++    platform = None
++    for _ in range(count):
++        command, length = struct.unpack_from('<2I', data, position)
++        require(length >= 8 and position + length <= 32 + size, 'Invalid load command')
++        if command == 0x32:
++            require(length >= 24, 'Invalid platform record')
++            platform = struct.unpack_from('<I', data, position + 8)[0]
++        if command == 0x25:
++            platform = 2
++        position += length
++    require(position == 32 + size and platform == 2, 'Expected iOS device platform, not simulator')
++
++
++def verify(path):
++    with zipfile.ZipFile(path) as archive:
++        files = archive.namelist()
++        require(len(files) == len(set(files)), 'Duplicate ZIP entries')
++        require(not any('..' in pathlib.PurePosixPath(f).parts or '\\' in f or f.startswith('/') for f in files), 'Unsafe ZIP path')
++        require(not any(f.endswith(('.mobileprovision', '.p12', '.p8', '/ng-ci.json')) or '/PlugIns/' in f and '.appex/' in f for f in files), 'Signing materials or extensions found')
++        require(archive.testzip() is None, 'Invalid archive CRC')
++        apps = [f[:-10] for f in files if re.fullmatch(r'Payload/[^/]+\.app/Info\.plist', f)]
++        require(len(apps) == 1, 'Expected one iOS application')
++        root = apps[0]
++        plist = plistlib.loads(archive.read(root + 'Info.plist'))
++        require(plist['CFBundleDisplayName'] == 'Nesquik Gram', 'Wrong display name')
++        require(plist['CFBundleIdentifier'] == 'org.nesquik.gram', 'Wrong bundle')
++        require(plist['CFBundlePackageType'] == 'APPL', 'Wrong package type')
++        require('iPhoneOS' in plist['CFBundleSupportedPlatforms'], 'Not an iPhoneOS build')
++        require(1 in plist['UIDeviceFamily'], 'Phone family missing')
++        check_mach(archive.read(root + plist['CFBundleExecutable']), 2)
++        for framework in ('TelegramUIFramework', 'TelegramCoreFramework', 'PostboxFramework', 'MtProtoKitFramework'):
++            info = root + 'Frameworks/' + framework + '.framework/'
++            library = plistlib.loads(archive.read(info + 'Info.plist'))['CFBundleExecutable']
++            data = archive.read(info + library)
++            check_mach(data, 6)
++            if framework == 'TelegramUIFramework':
++                require(b'NesquikGramMod' in data, 'Mod code not linked')
++        print(plist['CFBundleDisplayName'], plist['CFBundleShortVersionString'], plist['CFBundleVersion'], plist['MinimumOSVersion'])
++    with open(path, 'rb') as binary:
++        sha = hashlib.sha256()
++        for block in iter(lambda: binary.read(1 << 20), b''):
++            sha.update(block)
++    print(sha.hexdigest(), pathlib.Path(path).name)
++
++
++def self_test():
++    for cpu, platform, kind, expected in ((0x0100000c, 2, 2, True), (0x0100000c, 7, 2, False),
++                                          (0x01000007, 2, 2, False), (0x0100000c, 2, 6, False)):
++        header = struct.pack('<14I', 0xfeedfacf, cpu, 0, kind, 1, 24, 0, 0, 0x32, 24, platform, 0, 0, 0)
++        try:
++            check_mach(header, 2)
++            result = True
++        except ValueError:
++            result = False
++        require(result == expected, 'Verifier test failed')
++    print('IPA verifier self-test passed')
++
++
++if __name__ == '__main__':
++    if sys.argv[1:] == ['--self-test']:
++        self_test()
++    elif len(sys.argv) == 2:
++        verify(sys.argv[1])
++    else:
++        raise SystemExit('Pass an IPA path or --self-test')
+diff --git a/submodules/NesquikGramMod/BUILD b/submodules/NesquikGramMod/BUILD
+new file mode 100644
+index 0000000..b3c91bd
+--- /dev/null
++++ b/submodules/NesquikGramMod/BUILD
+@@ -0,0 +1,8 @@
++load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
++
++swift_library(
++    name = "NesquikGramMod",
++    module_name = "NesquikGramMod",
++    srcs = glob(["Sources/**/*.swift"]),
++    visibility = ["//visibility:public"],
++)
+diff --git a/submodules/NesquikGramMod/Sources/DeviceSetup.swift b/submodules/NesquikGramMod/Sources/DeviceSetup.swift
+new file mode 100644
+index 0000000..82ea59c
+--- /dev/null
++++ b/submodules/NesquikGramMod/Sources/DeviceSetup.swift
+@@ -0,0 +1,187 @@
++import Foundation
++import Security
++import UIKit
++
++/// API credentials belong to the operator of this Telegram client. Never put
++/// them in build arguments, a public archive, screenshots or UserDefaults.
++public struct NGAppKeys: Codable {
++    public let apiId: Int32
++    public let apiHash: String
++
++    public init?(id: Int32, hash: String) {
++        guard id > 0, hash.utf8.count == 32, hash.utf8.allSatisfy({
++            (48 ... 57).contains($0) || (65 ... 70).contains($0) || (97 ... 102).contains($0)
++        }) else { return nil }
++        apiId = id
++        apiHash = hash.lowercased()
++    }
++
++    private static var query: [String: Any] {
++        [kSecClass as String: kSecClassGenericPassword,
++         kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "org.nesquik.gram") + ".api",
++         kSecAttrAccount as String: "device-client",
++         kSecAttrSynchronizable as String: false]
++    }
++
++    public static func load() -> NGAppKeys? {
++        var match = query
++        match[kSecReturnData as String] = true
++        match[kSecMatchLimit as String] = kSecMatchLimitOne
++        var item: CFTypeRef?
++        guard SecItemCopyMatching(match as CFDictionary, &item) == errSecSuccess,
++              let data = item as? Data,
++              let stored = try? PropertyListDecoder().decode(Self.self, from: data) else { return nil }
++        return Self(id: stored.apiId, hash: stored.apiHash)
++    }
++
++    fileprivate func save() -> Bool {
++        guard let data = try? PropertyListEncoder().encode(self) else { return false }
++        let changes: [String: Any] = [kSecValueData as String: data,
++                                       kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
++        let item = Self.query.merging(changes) { _, rhs in rhs }
++        let status = SecItemAdd(item as CFDictionary, nil)
++        if status == errSecDuplicateItem {
++            return SecItemUpdate(Self.query as CFDictionary, changes as CFDictionary) == errSecSuccess
++        }
++        return status == errSecSuccess
++    }
++}
++
++public enum NGDevice {
++    public static func privateDirectory() -> URL? {
++        do {
++            var url = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
++            url.appendPathComponent("NesquikGram", isDirectory: true)
++            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
++            var values = URLResourceValues()
++            values.isExcludedFromBackup = true
++            try url.setResourceValues(values)
++            return url
++        } catch {
++            return nil
++        }
++    }
++}
++
++public final class NGSetupController: UIViewController, UITextFieldDelegate {
++    private let completion: (NGAppKeys) -> Void
++    private let idField = UITextField()
++    private let hashField = UITextField()
++    private let warning = UILabel()
++    private let finish = UIButton(type: .system)
++    private let scroll = UIScrollView()
++
++    public init(completion: @escaping (NGAppKeys) -> Void) {
++        self.completion = completion
++        super.init(nibName: nil, bundle: nil)
++    }
++
++    required init?(coder: NSCoder) { return nil }
++
++    public override func viewDidLoad() {
++        super.viewDidLoad()
++        view.backgroundColor = .systemGroupedBackground
++        scroll.translatesAutoresizingMaskIntoConstraints = false
++        scroll.keyboardDismissMode = .interactive
++        view.addSubview(scroll)
++        let column = UIStackView()
++        column.axis = .vertical
++        column.spacing = 14
++        column.translatesAutoresizingMaskIntoConstraints = false
++        scroll.addSubview(column)
++        let frame = scroll.frameLayoutGuide
++        let content = scroll.contentLayoutGuide
++        NSLayoutConstraint.activate([
++            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
++            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
++            scroll.leftAnchor.constraint(equalTo: view.leftAnchor),
++            scroll.rightAnchor.constraint(equalTo: view.rightAnchor),
++            column.topAnchor.constraint(equalTo: content.topAnchor, constant: 42),
++            column.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -26),
++            column.leftAnchor.constraint(equalTo: content.leftAnchor, constant: 24),
++            column.rightAnchor.constraint(equalTo: content.rightAnchor, constant: -24),
++            column.widthAnchor.constraint(equalTo: frame.widthAnchor, constant: -48)
++        ])
++        func paragraph(_ text: String, _ style: UIFont.TextStyle, _ secondary: Bool = false) {
++            let label = UILabel()
++            label.font = .preferredFont(forTextStyle: style)
++            label.adjustsFontForContentSizeCategory = true
++            label.numberOfLines = 0
++            label.text = text
++            label.textColor = secondary ? .secondaryLabel : .label
++            column.addArrangedSubview(label)
++        }
++        paragraph("Nesquik Gram", .largeTitle)
++        paragraph("Неофициальный клиент Telegram", .headline)
++        paragraph("Для входа нужен собственный идентификатор приложения Telegram. На my.telegram.org откройте API development tools, создайте приложение для iOS и перенесите сюда два значения.", .body, true)
++        let site = UIButton(type: .system)
++        site.setTitle("Открыть my.telegram.org ↗", for: .normal)
++        site.contentHorizontalAlignment = .leading
++        site.addTarget(self, action: #selector(openSite), for: .touchUpInside)
++        site.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
++        column.addArrangedSubview(site)
++        for field in [idField, hashField] {
++            field.keyboardType = field === idField ? .numberPad : .asciiCapable
++            field.placeholder = field === idField ? "API ID" : "API Hash"
++            field.accessibilityLabel = field.placeholder
++            field.isSecureTextEntry = field === hashField
++            field.autocorrectionType = .no
++            field.spellCheckingType = .no
++            field.autocapitalizationType = .none
++            field.returnKeyType = .done
++            field.delegate = self
++            field.backgroundColor = .secondarySystemGroupedBackground
++            field.font = .preferredFont(forTextStyle: .body)
++            field.layer.cornerRadius = 13
++            field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1))
++            field.leftViewMode = .always
++            field.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
++            column.addArrangedSubview(field)
++        }
++        var config = UIButton.Configuration.filled()
++        config.title = "Продолжить"
++        config.cornerStyle = .capsule
++        finish.configuration = config
++        finish.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
++        finish.addTarget(self, action: #selector(save), for: .touchUpInside)
++        column.addArrangedSubview(finish)
++        warning.textColor = .systemRed
++        warning.numberOfLines = 0
++        warning.font = .preferredFont(forTextStyle: .footnote)
++        column.addArrangedSubview(warning)
++        paragraph("Параметры хранятся в связке ключей этого iPhone. Они используются для подключения к Telegram. Пароли, коды входа и данные Apple ID сюда вводить не нужно.", .footnote, true)
++    }
++
++    public func textFieldDidBeginEditing(_ textField: UITextField) {
++        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
++            guard let self, textField.isFirstResponder else { return }
++            self.scroll.scrollRectToVisible(textField.convert(textField.bounds.insetBy(dx: 0, dy: -10), to: self.scroll), animated: true)
++        }
++    }
++
++    public func textFieldShouldReturn(_ textField: UITextField) -> Bool {
++        textField.resignFirstResponder()
++        return true
++    }
++
++    @objc private func openSite() {
++        if let site = URL(string: "https://my.telegram.org/apps") { UIApplication.shared.open(site) }
++    }
++
++    @objc private func save() {
++        view.endEditing(true)
++        guard let id = Int32((idField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)),
++              let keys = NGAppKeys(id: id, hash: (hashField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) else {
++            warning.text = "Проверьте API ID и API Hash. В первом поле укажите число, во втором — 32 символа от 0 до 9 и от a до f."
++            return
++        }
++        guard keys.save() else {
++            warning.text = "Связка ключей недоступна. Разблокируйте iPhone и повторите попытку."
++            return
++        }
++        finish.isEnabled = false
++        hashField.text = nil
++        idField.text = nil
++        completion(keys)
++    }
++}
+diff --git a/submodules/NesquikGramMod/Sources/LocalData.swift b/submodules/NesquikGramMod/Sources/LocalData.swift
+new file mode 100644
+index 0000000..fcd9dd2
+--- /dev/null
++++ b/submodules/NesquikGramMod/Sources/LocalData.swift
+@@ -0,0 +1,257 @@
++import Foundation
++
++public enum NGWeather: String, Codable, CaseIterable {
++    case off = "Выкл", snow = "Снег", rain = "Дождь", storm = "Гроза", autumn = "Осень", sakura = "Сакура"
++}
++
++public enum NGArea: String, Codable, CaseIterable {
++    case everywhere = "Везде", chat = "Чаты", profile = "Профиль"
++}
++
++public enum NGFont: String, Codable, CaseIterable {
++    case system = "Системный", rounded = "Скруглённый", serif = "С засечками", mono = "Моноширинный"
++}
++
++public enum NGStyle: String, Codable, CaseIterable {
++    case system = "Telegram", glass = "Liquid Glass", matte = "Матовый"
++}
++
++public enum NGAccent: String, Codable, CaseIterable {
++    case telegram = "Telegram", blue = "Синий", violet = "Фиолетовый", rose = "Розовый", mint = "Мятный", orange = "Оранжевый"
++}
++
++public struct NGAppearance: Codable, Equatable {
++    public var style: NGStyle = .system
++    public var transparency: Int = 75
++    public var blur: Int = 50
++    public var font: NGFont = .system
++    public var accent: NGAccent = .telegram
++    public var weather: NGWeather = .off
++    public var density: Int = 40
++    public var speed: Int = 45
++    public var area: NGArea = .everywhere
++    public var economy: Bool = true
++
++    public init() {}
++
++    public func powerScale(lowPower: Bool, reducedMotion: Bool) -> Double {
++        let factor = lowPower ? 0.3 : (economy ? 0.74 : 1.0)
++        return reducedMotion ? factor * 0.45 : factor
++    }
++}
++
++public enum NGNumber {
++    // Decimal values stay in micro-units all the way to and from the keypad.
++    public static let unit: Int64 = 1_000_000
++
++    public static func parse(_ raw: String, fraction: Bool = false) -> Int64? {
++        let value = raw.filter { !$0.isWhitespace }.replacingOccurrences(of: ",", with: ".")
++        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
++        guard parts.count == 1 || (fraction && parts.count == 2),
++              let first = parts.first, !first.isEmpty,
++              parts.allSatisfy({ $0.utf8.allSatisfy { (48 ... 57).contains($0) } }),
++              let whole = Int64(first) else { return nil }
++        if !fraction { return whole }
++        let digits = parts.count == 2 ? String(parts[1]) : ""
++        guard digits.count <= 6, let micro = Int64(digits + String(repeating: "0", count: 6 - digits.count)) else { return nil }
++        let (base, overflow) = whole.multipliedReportingOverflow(by: unit)
++        let (result, extra) = base.addingReportingOverflow(micro)
++        return overflow || extra ? nil : result
++    }
++
++    public static func grouped(_ value: Int64) -> String {
++        let digits = String(value.magnitude)
++        var string = value < 0 ? "−" : ""
++        for (i, ch) in digits.enumerated() {
++            if i != 0 && (digits.count - i) % 3 == 0 { string += "\u{00a0}" }
++            string.append(ch)
++        }
++        return string
++    }
++
++    public static func amount(_ micro: Int64, compact: Bool = false) -> String {
++        var result = grouped(micro / unit)
++        var tail = String(format: "%06lld", Int64(micro.magnitude % UInt64(unit)))
++        if compact {
++            while tail.last == "0" { tail.removeLast() }
++        }
++        if !tail.isEmpty { result += "," + tail }
++        return result
++    }
++
++    public static func phone(_ raw: String) -> String? {
++        let value = raw.filter { !$0.isWhitespace && $0 != "-" }
++        let body = value.hasPrefix("+888") ? String(value.dropFirst(4)) : value
++        guard body.utf8.count == 8, body.utf8.allSatisfy({ (48 ... 57).contains($0) }) else { return nil }
++        return "+888 \(body.prefix(4)) \(body.suffix(4))"
++    }
++}
++
++public struct NGReceipt: Codable, Equatable {
++    public let id: UUID
++    public let timestamp: Date
++    public let peer: Int64
++    public let micro: Int64
++    public let remaining: Int64
++}
++
++// A gift is a display snapshot of the catalogue's Codable StarGift plus local flags.
++// It has no saved-gift reference, owner, payment form, address or message id.
++public struct NGGift: Codable, Equatable {
++    public let id: UUID
++    public let data: Data
++    public var hidden: Bool
++    public var pinned: Bool
++
++    public init(data: Data) {
++        self.id = UUID()
++        self.data = data
++        self.hidden = false
++        self.pinned = false
++    }
++}
++
++public struct NGValues: Codable, Equatable {
++    public var appearance = NGAppearance()
++    public var stars: Int64?
++    public var gram: Int64?
++    public var phone: String?
++    public var premium = false
++    public var verified = false
++    public var receipts: [NGReceipt] = []
++    public var gifts: [NGGift] = []
++    public var giftPaneEnabled = true
++
++    public init() {}
++
++    public var publicGifts: [NGGift] {
++        let visible = gifts.filter { !$0.hidden }
++        return visible.filter(\.pinned) + visible.filter { !$0.pinned }
++    }
++
++    public mutating func setVisibility(_ id: UUID, visible: Bool) {
++        guard let i = gifts.firstIndex(where: { $0.id == id }) else { return }
++        gifts[i].hidden = !visible
++        if !visible { gifts[i].pinned = false }
++    }
++
++    public mutating func setPinned(_ id: UUID, pinned: Bool) {
++        guard let i = gifts.firstIndex(where: { $0.id == id }) else { return }
++        gifts[i].pinned = pinned
++        if pinned { gifts[i].hidden = false }
++    }
++
++    @discardableResult
++    public mutating func addStars(_ value: Int64, current: Int64) -> Bool {
++        guard value >= 0 else { return false }
++        let (next, overflow) = (stars ?? max(0, current)).addingReportingOverflow(value)
++        guard !overflow else { return false }
++        stars = next
++        return true
++    }
++
++    public mutating func preview(peer: Int64, micro: Int64, now: Date = Date()) -> NGReceipt? {
++        guard let gram, micro > 0, micro <= gram else { return nil }
++        let item = NGReceipt(id: UUID(), timestamp: now, peer: peer, micro: micro, remaining: gram - micro)
++        self.gram = item.remaining
++        receipts.insert(item, at: 0)
++        if receipts.count > 100 { receipts = Array(receipts.prefix(100)) }
++        return item
++    }
++}
++
++// UI code reads on the main thread. The lock also protects display nodes which
++// prepare layout on a background queue. Notification delivery always follows unlock.
++public final class NGStore {
++    public static let changed = Notification.Name("org.nesquik.gram.local.changed")
++    public static let appearanceChanged = Notification.Name("org.nesquik.gram.appearance.changed")
++    public static let accountChanged = Notification.Name("org.nesquik.gram.account.changed")
++    public static let shared = NGStore(defaults: .standard)
++
++    private let defaults: UserDefaults
++    private var cache: [Int64: NGValues] = [:]
++    private var currentAccount: Int64?
++    private let lock = NSLock()
++
++    public init(defaults: UserDefaults) {
++        self.defaults = defaults
++    }
++
++    private func key(_ id: Int64) -> String { "NesquikGram.v1.\(id)" }
++
++    private func get(_ id: Int64) -> NGValues {
++        if let values = cache[id] { return values }
++        let values = defaults.data(forKey: key(id)).flatMap { try? PropertyListDecoder().decode(NGValues.self, from: $0) } ?? NGValues()
++        cache[id] = values
++        return values
++    }
++
++    public var account: Int64? {
++        lock.lock()
++        defer { lock.unlock() }
++        return currentAccount
++    }
++
++    public var appearance: NGAppearance {
++        lock.lock()
++        defer { lock.unlock() }
++        guard let id = currentAccount else { return NGAppearance() }
++        return get(id).appearance
++    }
++
++    public func activate(_ id: Int64?) {
++        dispatchPrecondition(condition: .onQueue(.main))
++        lock.lock()
++        if currentAccount == id { lock.unlock(); return }
++        currentAccount = id
++        lock.unlock()
++        NotificationCenter.default.post(name: Self.accountChanged, object: self)
++        NotificationCenter.default.post(name: Self.appearanceChanged, object: self)
++    }
++
++    public func read(_ id: Int64) -> NGValues {
++        lock.lock()
++        defer { lock.unlock() }
++        return get(id)
++    }
++
++    @discardableResult
++    public func update(_ id: Int64, _ edit: (inout NGValues) -> Void) -> Bool {
++        dispatchPrecondition(condition: .onQueue(.main))
++        lock.lock()
++        let old = get(id)
++        lock.unlock()
++        var new = old
++        edit(&new)
++        guard new != old else { return true }
++        guard (new.stars ?? 0) >= 0, (new.gram ?? 0) >= 0,
++              let data = try? PropertyListEncoder().encode(new) else { return false }
++        defaults.set(data, forKey: key(id))
++        lock.lock()
++        cache[id] = new
++        let live = currentAccount == id
++        lock.unlock()
++        NotificationCenter.default.post(name: Self.changed, object: self, userInfo: ["id": id, "gifts": old.gifts != new.gifts || old.giftPaneEnabled != new.giftPaneEnabled])
++        if live && old.appearance != new.appearance {
++            NotificationCenter.default.post(name: Self.appearanceChanged, object: self)
++        }
++        return true
++    }
++}
++
++public struct NGTapCounter {
++    private var last: TimeInterval?
++    private var count = 0
++
++    public init() {}
++    public mutating func tap(at timestamp: TimeInterval) -> Bool {
++        if let last, timestamp < last || timestamp - last >= 2.0 { count = 0 }
++        last = timestamp
++        count += 1
++        if count == 10 {
++            self = NGTapCounter()
++            return true
++        }
++        return false
++    }
++}
+diff --git a/submodules/NesquikGramMod/Tests/main.swift b/submodules/NesquikGramMod/Tests/main.swift
+new file mode 100644
+index 0000000..05182a7
+--- /dev/null
++++ b/submodules/NesquikGramMod/Tests/main.swift
+@@ -0,0 +1,86 @@
++import Foundation
++
++let suite = "org.nesquik.gram.test." + UUID().uuidString
++let defaults = UserDefaults(suiteName: suite)!
++let store = NGStore(defaults: defaults)
++let a: Int64 = 10
++let b: Int64 = 21
++var checks = 0
++
++func check(_ value: @autoclosure () -> Bool, line: Int = #line) {
++    precondition(value(), "Failure at \(line)")
++    checks += 1
++}
++check(NGNumber.parse("500 000") == 500_000)
++check(NGNumber.parse("+50") == nil)
++check(NGNumber.parse("-1") == nil)
++check(NGNumber.parse("5,3") == nil)
++check(NGNumber.parse("0,009434", fraction: true) == 9434)
++check(NGNumber.parse("5 000.50", fraction: true) == 5_000_500_000)
++check(NGNumber.parse("..", fraction: true) == nil)
++check(NGNumber.parse("0.0000001", fraction: true) == nil)
++check(NGNumber.parse("9223372036854.775807", fraction: true) == Int64.max)
++check(NGNumber.parse("9223372036854.775808", fraction: true) == nil)
++check(NGNumber.parse(String(repeating: "9", count: 100), fraction: true) == nil)
++check(NGNumber.amount(9434) == "0,009434")
++check(NGNumber.amount(20_000_000, compact: true) == "20")
++check(NGNumber.phone("+888 0031 0822") == "+888 0031 0822")
++check(NGNumber.phone("00310822") == "+888 0031 0822")
++check(NGNumber.phone("0031X822") == nil)
++check(NGNumber.phone("+788800310822") == nil)
++check(NGNumber.phone("003108223") == nil)
++check(store.account == nil)
++store.activate(a)
++check(store.account == a)
++check(store.read(a) == NGValues())
++check(store.update(a) { value in
++    check(value.addStars(50_000, current: 200))
++    check(value.addStars(449_800, current: 200))
++    check(!value.addStars(.max, current: 200))
++    check(!value.addStars(-1, current: 0))
++    value.appearance.weather = .sakura
++    value.phone = NGNumber.phone("00001234")
++    value.premium = true
++    value.verified = true
++    check(value.preview(peer: 90, micro: 1) == nil)
++    value.gram = 1_250_000_000
++    check(value.preview(peer: 90, micro: 5_000_000_000) == nil)
++    check(value.preview(peer: 90, micro: 0) == nil)
++    check(value.preview(peer: 90, micro: -30) == nil)
++    check(value.receipts.isEmpty)
++    check(value.preview(peer: 90, micro: 500_000_000)?.remaining == 750_000_000)
++})
++check(store.read(a).stars == 500_000)
++check(store.appearance.weather == .sakura)
++check(store.read(a).receipts.count == 1)
++check(!store.update(a) { $0.gram = -1 })
++check(store.read(a).gram == 750_000_000)
++store.activate(b)
++check(store.read(b) == NGValues())
++check(store.appearance.weather == .off)
++check(NGStore(defaults: defaults).read(a) == store.read(a))
++let first = NGGift(data: Data([1]))
++let second = NGGift(data: Data([2]))
++store.update(b) { v in
++    v.gifts = [first, second]
++    v.setPinned(second.id, pinned: true)
++    check(v.publicGifts.first?.id == second.id)
++    v.setVisibility(second.id, visible: false)
++    check(v.publicGifts == [first])
++    check(!v.gifts[1].pinned)
++    v.setPinned(second.id, pinned: true)
++    check(!v.gifts[1].hidden)
++}
++check(NGStore(defaults: defaults).read(b) == store.read(b))
++store.update(b) { $0 = NGValues() }
++check(NGStore(defaults: defaults).read(b) == NGValues())
++check(store.read(a).stars == 500_000)
++var taps = NGTapCounter()
++for i in 0 ..< 9 { check(!taps.tap(at: Double(i) * 0.125)) }
++check(!taps.tap(at: 3))
++for i in 1 ... 9 { check(taps.tap(at: 3.0 + Double(i) * 0.1) == (i == 9)) }
++check(!taps.tap(at: 4))
++let effects = NGAppearance()
++check(effects.powerScale(lowPower: true, reducedMotion: false) < effects.powerScale(lowPower: false, reducedMotion: false))
++check(effects.powerScale(lowPower: true, reducedMotion: true) < 0.2)
++print("Local data: \(checks) checks passed")
+diff --git a/submodules/PasscodeCore/Sources/Passcode.swift b/submodules/PasscodeCore/Sources/Passcode.swift
+index 549dd26..5085309 100644
+--- a/submodules/PasscodeCore/Sources/Passcode.swift
++++ b/submodules/PasscodeCore/Sources/Passcode.swift
+@@ -30,12 +30,13 @@ public final class PasscodeEnvironment: @unchecked Sendable {
+     private var configuration: PasscodeConfiguration?
+     private var resolvePrivateAccessGroup: (() -> String?)?
+     private var resolvedPrivateAccessGroup: String?
++    private var singleAppContainer = false
+ 
+     init() {
+         
+     }
+ 
+-    public func configure(_ configuration: PasscodeConfiguration, privateAccessGroup: (() -> String?)? = nil) throws {
++    public func configure(_ configuration: PasscodeConfiguration, singleAppContainer: Bool = false, privateAccessGroup: (() -> String?)? = nil) throws {
+         self.mutex.lock()
+         defer { self.mutex.unlock() }
+         #if os(macOS)
+@@ -53,6 +54,7 @@ public final class PasscodeEnvironment: @unchecked Sendable {
+         }
+         guard configuration.processRole != .mainApp || privateAccessGroup != nil else { throw PasscodeError.unavailable }
+         self.configuration = configuration
++        self.singleAppContainer = singleAppContainer && configuration.processRole == .mainApp
+         self.resolvePrivateAccessGroup = privateAccessGroup
+     }
+ 
+@@ -71,6 +73,10 @@ public final class PasscodeEnvironment: @unchecked Sendable {
+ 
+     public func sharedAccessGroup() throws -> String {
+         self.mutex.lock()
++        if self.singleAppContainer {
++            self.mutex.unlock()
++            return try self.privateAccessGroup()
++        }
+         defer { self.mutex.unlock() }
+         guard let configuration = self.configuration else { throw PasscodeError.unavailable }
+         return configuration.appGroupIdentifier
+diff --git a/submodules/TelegramUI/BUILD b/submodules/TelegramUI/BUILD
+index ed6f440..a1176dc 100644
+--- a/submodules/TelegramUI/BUILD
++++ b/submodules/TelegramUI/BUILD
+@@ -82,6 +82,7 @@ swift_library(
+         "//conditions:default": [],
+     }),
+     deps = [
++        "//submodules/NesquikGramMod",
+         "//submodules/CrashReporting:CrashReporting",
+         "//third-party/recaptcha:RecaptchaEnterprise",
+         "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
+diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
+index 6444271..dd26e80 100644
+--- a/submodules/TelegramUI/Sources/AppDelegate.swift
++++ b/submodules/TelegramUI/Sources/AppDelegate.swift
+@@ -12,6 +12,7 @@ import TelegramPresentationData
+ import TelegramCallsUI
+ import TelegramVoip
+ import BuildConfig
++import NesquikGramMod
+ import BuildConfigExtra
+ import DeviceCheck
+ import AccountContext
+@@ -308,7 +309,9 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+         let appGroupName = "group.\(baseAppBundleId)"
+ 
+         let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
+-        configuration.sharedContainerIdentifier = appGroupName
++        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName) != nil {
++            configuration.sharedContainerIdentifier = appGroupName
++        }
+         configuration.isDiscretionary = false
+         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
+         self.urlSessions.append(session)
+@@ -340,6 +343,17 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+     private var recaptchaClientsBySiteKey: [String: Promise<RecaptchaClient>] = [:]
+         
+     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
++        guard let keys = NGAppKeys.load() else {
++            self.needsLocalSetup = true
++            return true
++        }
++        return self.startTelegram(application, launchOptions: launchOptions, keys: keys, deferred: false)
++    }
++
++    private(set) var needsLocalSetup = false
++
++    func startTelegram(_ application: UIApplication, launchOptions: [UIApplication.LaunchOptionsKey: Any]?, keys: NGAppKeys, deferred: Bool) -> Bool {
++        self.needsLocalSetup = false
+         precondition(!testIsLaunched)
+         testIsLaunched = true
+         CrashReportCollector.shared.start()
+@@ -561,17 +575,18 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+         
+         let baseAppBundleId = Bundle.main.bundleIdentifier!
+         let appGroupName = "group.\(baseAppBundleId)"
+-        try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService), privateAccessGroup: {
++        let sharedDirectory = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
++        try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService), singleAppContainer: sharedDirectory == nil, privateAccessGroup: {
+             BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
+         })
+-        let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
++        let maybeAppGroupUrl = sharedDirectory ?? NGDevice.privateDirectory()
+         
+         let buildConfig = BuildConfig(baseAppBundleId: baseAppBundleId)
+         self.buildConfig = buildConfig
+         let signatureDict = BuildConfigExtra.signatureDict()
+         
+-        let apiId: Int32 = buildConfig.apiId
+-        let apiHash: String = buildConfig.apiHash
++        let apiId: Int32 = keys.apiId
++        let apiHash: String = keys.apiHash
+         let languagesCategory = "ios"
+         
+         let autolockDeadine: Signal<Int32?, NoError>
+@@ -1410,6 +1425,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+             }
+             |> deliverOnMainQueue
+             |> map { accountAndSettings -> AuthorizedApplicationContext? in
++                NGStore.shared.activate(accountAndSettings?.0.account.id.int64)
+                 return accountAndSettings.flatMap { context, callListSettings in
+                     return AuthorizedApplicationContext(sharedApplicationContext: sharedApplicationContext, mainWindow: self.mainWindow, context: context as! AccountContextImpl, accountManager: sharedApplicationContext.sharedContext.accountManager, showCallsTab: callListSettings.showTab, reinitializedNotificationSettings: {
+                         let _ = (self.context.get()
+@@ -1473,7 +1489,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+             |> deliverOnMainQueue
+             |> map { accountAndSettings -> UnauthorizedApplicationContext? in
+                 return accountAndSettings.flatMap { account, otherAccountPhoneNumbers in
+-                    return UnauthorizedApplicationContext(apiId: buildConfig.apiId, apiHash: buildConfig.apiHash, sharedContext: sharedApplicationContext.sharedContext, account: account, otherAccountPhoneNumbers: otherAccountPhoneNumbers)
++                    return UnauthorizedApplicationContext(apiId: apiId, apiHash: apiHash, sharedContext: sharedApplicationContext.sharedContext, account: account, otherAccountPhoneNumbers: otherAccountPhoneNumbers)
+                 }
+             }
+         })
+@@ -1729,7 +1745,9 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+         
+         self.maybeCheckForUpdates()
+         
+-        if #available(iOS 13.0, *) {
++        // BGProcessingTask registration must occur during normal launch, never
++        // inside the first-run form's completion. The next launch registers it.
++        if #available(iOS 13.0, *), !deferred {
+             let cleanupTaskId = "\(baseAppBundleId).cleanup"
+             
+             BGTaskScheduler.shared.register(forTaskWithIdentifier: cleanupTaskId, using: DispatchQueue.main) { task in
+diff --git a/submodules/TelegramUI/Sources/SceneDelegate.swift b/submodules/TelegramUI/Sources/SceneDelegate.swift
+index c5a0ff9..fce4cbf 100644
+--- a/submodules/TelegramUI/Sources/SceneDelegate.swift
++++ b/submodules/TelegramUI/Sources/SceneDelegate.swift
+@@ -1,4 +1,5 @@
+ import UIKit
++import NesquikGramMod
+ 
+ @objc(SceneDelegate) final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+     var window: UIWindow?
+@@ -33,6 +34,21 @@ import UIKit
+             }
+         }
+         #endif
++        if appDelegate.needsLocalSetup {
++            let setup = UIWindow(windowScene: windowScene)
++            setup.rootViewController = NGSetupController { [weak self, weak windowScene, weak appDelegate, weak setup] keys in
++                guard let self, let appDelegate, let windowScene, appDelegate.needsLocalSetup else { return }
++                guard appDelegate.startTelegram(UIApplication.shared, launchOptions: nil, keys: keys, deferred: true) else { return }
++                self.isPrimaryScene = true
++                appDelegate.attach(scene: windowScene, connectionOptions: connectionOptions)
++                self.window = appDelegate.window
++                setup?.isHidden = true
++                setup?.rootViewController = nil
++            }
++            self.window = setup
++            setup.makeKeyAndVisible()
++            return
++        }
+         self.isPrimaryScene = true
+         appDelegate.attach(scene: windowScene, connectionOptions: connectionOptions)
+         self.window = appDelegate.window
