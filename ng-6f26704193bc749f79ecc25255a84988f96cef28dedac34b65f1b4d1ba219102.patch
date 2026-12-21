@@ -1,0 +1,1224 @@
+diff --git a/build-system/NesquikGram/VisualMain.swift b/build-system/NesquikGram/VisualMain.swift
+index 1268b58..2bc5548 100644
+--- a/build-system/NesquikGram/VisualMain.swift
++++ b/build-system/NesquikGram/VisualMain.swift
+@@ -24,6 +24,16 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
+         try? Data(name.utf8).write(to: URL(fileURLWithPath: NSHomeDirectory() + "/Documents/" + name), options: .atomic)
+     }
+ 
++    private func waitForHost(_ name: String, perform: @escaping () -> Void) {
++        if FileManager.default.fileExists(atPath: NSHomeDirectory() + "/Documents/" + name) {
++            perform()
++        } else {
++            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
++                self.waitForHost(name, perform: perform)
++            }
++        }
++    }
++
+     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+         guard let scene = scene as? UIWindowScene else { return }
+         let window = UIWindow(windowScene: scene)
+@@ -50,20 +60,27 @@ final class VisualScene: UIResponder, UIWindowSceneDelegate {
+             let table = controller.tableView!
+             precondition(table.numberOfSections == 4 && !table.visibleCells.isEmpty)
+             self.signal("ready")
+-            DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
++            self.waitForHost("scroll") {
+                 let last = IndexPath(row: table.numberOfRows(inSection: 3) - 1, section: 3)
+                 table.scrollToRow(at: last, at: .bottom, animated: true)
++                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.signal("scrolled") }
+             }
+-            for (index, mode) in [NGWeather.snow, .rain, .storm, .autumn, .off].enumerated() {
+-                DispatchQueue.main.asyncAfter(deadline: .now() + 7.5 + 2.5 * Double(index)) {
++            func preview(_ index: Int) {
++                let modes = [NGWeather.snow, .rain, .storm, .autumn, .off]
++                let mode = modes[index]
++                self.waitForHost("show-\(index)") {
+                     store.update(self.account) { $0.appearance.weather = mode }
+                     table.reloadData()
+                     if mode == .off {
+                         precondition(self.updates == 6)
+                         self.signal("complete")
++                    } else {
++                        self.signal("preview-\(index)")
++                        preview(index + 1)
+                     }
+                 }
+             }
++            preview(0)
+         }
+     }
+ }
+diff --git a/build-system/NesquikGram/prepare_ci.py b/build-system/NesquikGram/prepare_ci.py
+new file mode 100644
+index 0000000..2a7d8ec
+--- /dev/null
++++ b/build-system/NesquikGram/prepare_ci.py
+@@ -0,0 +1,44 @@
++"""Small, checked compatibility changes in the disposable GitHub runner only."""
++import os
++from pathlib import Path
++import platform
++import re
++import subprocess
++
++
++def adapt_reserved_regions(root):
++    # With the older SDK use Telegram's pre-iOS-27.1 fallback in both places.
++    # This leaves the native implementation intact on the pinned Xcode 27.1.
++    for filename in ("ReservedArea.swift", "WindowContent.swift"):
++        path = root / "submodules/Display/Source" / filename
++        source = path.read_text()
++        updated, count = re.subn(
++            r"#if targetEnvironment\(macCatalyst\)(?=\n\s*// Catalyst: UIView\.reservedRegions\(kind:\))",
++            "#if targetEnvironment(macCatalyst) || os(iOS)",
++            source,
++        )
++        if count != 1:
++            raise RuntimeError(f"Unexpected reserved-region guard in {path}")
++        path.write_text(updated)
++
++
++def prepare(root):
++    if os.environ.get("GITHUB_ACTIONS") != "true" or platform.system() != "Darwin":
++        raise RuntimeError("Only supported in the ephemeral macOS checkout")
++    sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-version"], text=True).strip()
++    options = ["build --keep_going"]
++    if tuple(map(int, sdk.split(".")[:2])) < (27, 1):
++        adapt_reserved_regions(root)
++    if os.getenv("NG_DISK_CACHE"):
++        # Distinct from --repository_cache. This stores only the outputs of
++        # Bazel actions, keyed by their complete commands and input digests.
++        cache = Path(os.environ["NG_DISK_CACHE"])
++        cache.mkdir(exist_ok=True, parents=True)
++        options.append(f"build --disk_cache={cache}")
++    with (root / ".bazelrc").open("a") as out:
++        out.write("\n" + "\n".join(options) + "\n")
++    print("Configured simulator-independent device build for iOS SDK", sdk)
++
++
++if __name__ == "__main__":
++    prepare(Path.cwd())
+diff --git a/build-system/NesquikGram/visual.sh b/build-system/NesquikGram/visual.sh
+index 13a86a3..df38689 100644
+--- a/build-system/NesquikGram/visual.sh
++++ b/build-system/NesquikGram/visual.sh
+@@ -51,10 +51,27 @@ if [[ ! -f "$home/Documents/ready" ]]; then
+     xcrun simctl spawn "$id" log show --last 1m --predicate 'process == "NGVisual"' | tail -60
+     exit 1
+ fi
+-sleep 2
+-xcrun simctl io "$id" screenshot "$out/Menu.png"
++wait_for_scene() {
++    for i in {1..50}; do
++        if [[ -f "$home/Documents/$1" ]]; then return 0; fi
++        sleep 1
++    done
++    echo "Missing signal $1"
++    exit 1
++}
+ sleep 3
++xcrun simctl io "$id" screenshot "$out/Menu.png"
++touch "$home/Documents/scroll"
++wait_for_scene scrolled
++sleep 1
+ xcrun simctl io "$id" screenshot "$out/Weather.png"
++for mode in 0 1 2 3; do
++    touch "$home/Documents/show-$mode"
++    wait_for_scene "preview-$mode"
++    sleep 3
++    xcrun simctl io "$id" screenshot "$out/Mode-$mode.png"
++done
++touch "$home/Documents/show-4"
+ for i in {1..25}; do
+     if [[ -f "$home/Documents/complete" ]]; then break; fi
+     sleep 1
+diff --git a/submodules/NesquikGramMod/BUILD b/submodules/NesquikGramMod/BUILD
+index 55500be..bd5816e 100644
+--- a/submodules/NesquikGramMod/BUILD
++++ b/submodules/NesquikGramMod/BUILD
+@@ -22,6 +22,28 @@ swift_library(
+     visibility = ["//visibility:public"],
+ )
+ 
++swift_library(
++    name = "Money",
++    module_name = "NesquikGramMoney",
++    srcs = glob(["Money/**/*.swift"]),
++    deps = [
++        ":NesquikGramMod",
++        ":Contacts",
++        "//submodules/AccountContext",
++        "//submodules/ComponentFlow",
++        "//submodules/Display",
++        "//submodules/SSignalKit/SwiftSignalKit",
++        "//submodules/TelegramCore",
++        "//submodules/TelegramPresentationData",
++        "//submodules/TelegramStringFormatting",
++        "//submodules/TelegramUI/Components/Premium/PremiumDiamondComponent",
++        "//submodules/TelegramUI/Components/Wallet/WalletCardComponent",
++        "//submodules/TelegramUI/Components/Wallet/WalletSendKeyboardComponent",
++        "//submodules/WalletContext",
++    ],
++    visibility = ["//visibility:public"],
++)
++
+ swift_library(
+     name = "Gifts",
+     module_name = "NesquikGramGifts",
+diff --git a/submodules/NesquikGramMod/Money/Input.swift b/submodules/NesquikGramMod/Money/Input.swift
+new file mode 100644
+index 0000000..2196883
+--- /dev/null
++++ b/submodules/NesquikGramMod/Money/Input.swift
+@@ -0,0 +1,188 @@
++import UIKit
++import ComponentFlow
++import AccountContext
++import TelegramCore
++import TelegramPresentationData
++import PremiumDiamondComponent
++import WalletSendKeyboardComponent
++import NesquikGramMod
++
++// Use the original interactive diamond and keypad. In particular, do not hand
++// local values to WalletSendScreen, even temporarily.
++final class NGMoneyInput: UIViewController {
++    private let context: AccountContext
++    private let account: Int64
++    private let peer: Int64
++    private let recipient: String
++    private let diamond = ComponentView<Empty>()
++    private let keyboard = ComponentView<Empty>()
++    private let amount = UILabel()
++    private let detail = UILabel()
++    private let note = UILabel()
++    private let submit = UIButton(type: .system)
++    private var input = NGAmountInput()
++    private var visible = false
++    private var submitted = false
++    private var observer: NGObservation?
++    private var accountObserver: NGObservation?
++
++    init(context: AccountContext, account: Int64, peer: Int64, recipient: String) {
++        self.context = context
++        self.account = account
++        self.peer = peer
++        self.recipient = recipient
++        super.init(nibName: nil, bundle: nil)
++        title = recipient
++        navigationItem.backButtonTitle = "Назад"
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        overrideUserInterfaceStyle = .dark
++        navigationController?.overrideUserInterfaceStyle = .dark
++        view.backgroundColor = .black
++        amount.font = .monospacedDigitSystemFont(ofSize: 44, weight: .semibold)
++        detail.font = .systemFont(ofSize: 15, weight: .medium)
++        note.font = .systemFont(ofSize: 13, weight: .medium)
++        note.textColor = .secondaryLabel
++        note.text = "Симуляция · Получатель ничего не увидит"
++        for label in [amount, detail, note] {
++            label.adjustsFontSizeToFitWidth = true
++            label.minimumScaleFactor = 0.4
++            label.textAlignment = .center
++            view.addSubview(label)
++        }
++        submit.setTitle("Показать перевод", for: .normal)
++        submit.setTitleColor(.white, for: .normal)
++        submit.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
++        submit.backgroundColor = NGStore.shared.appearance.accent.color
++        submit.layer.cornerRadius = 25
++        submit.addTarget(self, action: #selector(confirm), for: .touchUpInside)
++        view.addSubview(submit)
++        observer = NGObservation { [weak self] change in
++            guard let self, change.userInfo?["id"] as? Int64 == self.account else { return }
++            self.refresh()
++        }
++        accountObserver = NGObservation(NGStore.accountChanged) { [weak self] _ in
++            self?.navigationController?.dismiss(animated: false)
++        }
++        refresh()
++    }
++
++    override func viewWillAppear(_ animated: Bool) {
++        super.viewWillAppear(animated)
++        visible = true
++        refresh()
++    }
++    override func viewDidDisappear(_ animated: Bool) {
++        super.viewDidDisappear(animated)
++        visible = false
++        view.setNeedsLayout()
++    }
++
++    private func refresh() {
++        let available = NGStore.shared.read(account).gram ?? 0
++        let exceeded = input.value > available
++        amount.text = input.text + " GRAM"
++        amount.textColor = exceeded ? .systemRed : .white
++        detail.text = (exceeded ? "Недостаточно. Осталось " : "Доступно ") + NGNumber.amount(available, compact: true) + " GRAM"
++        detail.textColor = exceeded ? .systemRed : .secondaryLabel
++        submit.isEnabled = !submitted && input.value > 0 && !exceeded && NGStore.shared.account == account
++        submit.alpha = submit.isEnabled ? 1 : 0.43
++        view.setNeedsLayout()
++    }
++
++    private func key(_ action: WalletSendKeyboardComponent.Action) {
++        guard visible, !submitted, NGStore.shared.account == account else { return }
++        let wasEmpty = input.raw.isEmpty
++        let didChange: Bool
++        switch action {
++        case let .insertText(text): didChange = input.insert(text)
++        case .deleteBackward: didChange = input.backspace()
++        }
++        guard didChange else { return }
++        UISelectionFeedbackGenerator().selectionChanged()
++        refresh()
++        if wasEmpty != input.raw.isEmpty && !UIAccessibility.isReduceMotionEnabled {
++            UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.87, initialSpringVelocity: 0.2,
++                           options: [.allowUserInteraction, .beginFromCurrentState], animations: { self.view.layoutIfNeeded() })
++        }
++    }
++
++    override func viewDidLayoutSubviews() {
++        super.viewDidLayoutSubviews()
++        let box = view.bounds
++        let safe = view.safeAreaInsets
++        let landscape = box.width > box.height
++        let theme = context.sharedContext.currentPresentationData.with { $0 }.theme
++        let keyboardSize = keyboard.update(transition: .immediate,
++            component: AnyComponent(WalletSendKeyboardComponent(
++                theme: theme, safeInsets: safe, isLandscape: landscape, mode: .decimal(separator: ","),
++                deleteTitle: "Стереть", isEnabled: visible && !submitted,
++                action: { [weak self] action in self?.key(action) }
++            )), environment: {}, containerSize: box.size)
++        let base = box.height - keyboardSize.height
++        if let keys = keyboard.view {
++            if keys.superview !== view { view.addSubview(keys) }
++            keys.frame = CGRect(x: 0, y: base, width: box.width, height: keyboardSize.height)
++        }
++        let width = min(420, box.width - 32 - safe.left - safe.right)
++        let left = floor((box.width - width) / 2)
++        let buttonHeight: CGFloat = landscape ? 40 : 50
++        submit.frame = CGRect(x: left, y: base - buttonHeight - 3, width: width, height: buttonHeight)
++        submit.layer.cornerRadius = buttonHeight / 2
++        let top = safe.top + 5
++        let space = max(0, submit.frame.minY - top)
++        let large = input.raw.isEmpty && space > 202
++        let amountHeight = min(62, max(28, space * 0.4))
++        let center = top + space * 0.5
++        let amountY = center - amountHeight / 2 + (large ? 21 : -16)
++        let iconSize = CGSize(width: 212, height: 212)
++        let _ = diamond.update(transition: .immediate, component: AnyComponent(InteractiveDiamondComponent(
++            size: iconSize, diamondWidth: 92, isVisible: visible && !UIAccessibility.isReduceMotionEnabled, theme: theme
++        )), environment: {}, containerSize: iconSize)
++        let desired = min(width - 43, ceil(amount.sizeThatFits(CGSize(width: width * 3, height: 80)).width))
++        let start = large ? left : box.midX - (desired + 43) / 2
++        if let icon = diamond.view {
++            if icon.superview !== view { view.insertSubview(icon, at: 0) }
++            icon.bounds = CGRect(origin: .zero, size: iconSize)
++            icon.center = large ? CGPoint(x: box.midX, y: max(top + 45, amountY - 54))
++                                : CGPoint(x: start + 18, y: amountY + amountHeight * 0.5)
++            let scale: CGFloat = large ? 1 : 0.37
++            icon.transform = CGAffineTransform(scaleX: scale, y: scale)
++        }
++        amount.frame = CGRect(x: large ? left : start + 43, y: amountY, width: large ? width : desired, height: amountHeight)
++        detail.frame = CGRect(x: left, y: amount.frame.maxY, width: width, height: 22)
++        note.frame = CGRect(x: left, y: submit.frame.minY - 26, width: width, height: 20)
++        let small = detail.frame.maxY > note.frame.minY
++        if small {
++            detail.isHidden = true
++            note.textColor = input.value > (NGStore.shared.read(account).gram ?? 0) ? .systemRed : .secondaryLabel
++            note.text = note.textColor == .systemRed ? "Симуляция · Недостаточно средств" : "Симуляция · Без отправки"
++        } else {
++            detail.isHidden = false
++            note.textColor = .secondaryLabel
++            note.text = "Симуляция · Получатель ничего не увидит"
++        }
++    }
++
++    @objc private func confirm() {
++        guard !submitted, input.value > 0, NGMoney.localAccount(context) == account else { return }
++        submitted = true
++        var operation: NGReceipt?
++        let saved = NGStore.shared.update(account) {
++            operation = $0.preview(peer: peer, micro: input.value, recipient: recipient)
++        }
++        guard saved, let operation, let navigationController else {
++            submitted = false
++            refresh()
++            return
++        }
++        let receipt = NGOperation(context: context, item: operation)
++        // Do not leave a submitted form in the back stack.
++        var screens = navigationController.viewControllers.filter { !($0 is NGMoneyInput || $0 is NGContactsController) }
++        screens.append(receipt)
++        navigationController.setViewControllers(screens, animated: true)
++    }
++}
+diff --git a/submodules/NesquikGramMod/Money/Money.swift b/submodules/NesquikGramMod/Money/Money.swift
+new file mode 100644
+index 0000000..e1e99d3
+--- /dev/null
++++ b/submodules/NesquikGramMod/Money/Money.swift
+@@ -0,0 +1,198 @@
++import UIKit
++import ComponentFlow
++import AccountContext
++import TelegramCore
++import TelegramPresentationData
++import WalletContext
++import WalletCardComponent
++import NesquikGramMod
++import NesquikGramContacts
++
++/// Entry points for local previews. No transaction, wallet session, address,
++/// signing, authorization or message object is constructed in this target.
++public enum NGMoney {
++    static func localAccount(_ context: AccountContext) -> Int64? {
++        let id = context.account.id.int64
++        guard NGStore.shared.account == id, NGStore.shared.read(id).gram != nil else { return nil }
++        return id
++    }
++
++    public static func fallbackIfNeeded(context: AccountContext, from source: UIView) -> Bool {
++        guard localAccount(context) != nil else { return false }
++        let supported = WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isAvailable
++        guard !supported || context.walletContext == nil else { return false }
++        present(context: context, from: source)
++        return true
++    }
++
++    public static func present(context: AccountContext, from source: UIView) {
++        guard localAccount(context) != nil else { return }
++        NGPresentation.show(NGMoneyHistory(context: context), from: source)
++    }
++
++    public static func open(context: AccountContext, from owner: UIViewController) {
++        guard localAccount(context) != nil else { return }
++        owner.navigationController?.pushViewController(NGMoneyHistory(context: context), animated: true)
++    }
++
++    public static func send(context: AccountContext, from source: UIView) {
++        guard localAccount(context) != nil else { return }
++        NGPresentation.show(contacts(context), from: source)
++    }
++
++    static func contacts(_ context: AccountContext) -> UIViewController {
++        NGContactsController(context: context) { owner, peer, title in
++            guard let account = localAccount(context) else { return }
++            owner.navigationController?.pushViewController(
++                NGMoneyInput(context: context, account: account, peer: peer, recipient: title), animated: true)
++        }
++    }
++
++    public static func topUp(context: AccountContext, from source: UIView) {
++        guard let id = localAccount(context), var owner = source.window?.rootViewController else { return }
++        while let child = owner.presentedViewController { owner = child }
++        let alert = UIAlertController(title: "Пополнить локально", message: "Изменится только сумма на этом устройстве. До шести знаков после запятой.", preferredStyle: .alert)
++        alert.addTextField { field in
++            field.keyboardType = .decimalPad
++            field.placeholder = "0,000000 GRAM"
++        }
++        alert.addAction(UIAlertAction(title: "Прибавить", style: .default) { [weak owner, weak alert] _ in
++            guard let owner, localAccount(context) == id else { return }
++            let raw = alert?.textFields?.first?.text ?? ""
++            var applied = false
++            let saved = NGStore.shared.update(id) { value in
++                if let micro = NGNumber.parse(raw, fraction: true) { applied = value.addGram(micro) }
++            }
++            if !saved || !applied {
++                DispatchQueue.main.async {
++                    NGPresentation.notice(owner, title: "Сумма не изменена", text: "Укажите положительную сумму в пределах доступного диапазона.")
++                }
++            }
++        })
++        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
++        owner.present(alert, animated: true)
++    }
++}
++
++/// Also available without initializing a real wallet, via the mod settings.
++final class NGMoneyHistory: UITableViewController {
++    private let context: AccountContext
++    private let header = UIView()
++    private let card = ComponentView<Empty>()
++    private let plus = UIButton(type: .system)
++    private let send = UIButton(type: .system)
++    private var observation: NGObservation?
++    private var accountObserver: NGObservation?
++    private var values: NGValues { NGStore.shared.read(context.account.id.int64) }
++
++    init(context: AccountContext) {
++        self.context = context
++        super.init(style: .insetGrouped)
++        title = "Деньги"
++        navigationItem.backButtonTitle = "Назад"
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        overrideUserInterfaceStyle = .dark
++        navigationController?.overrideUserInterfaceStyle = .dark
++        tableView.backgroundColor = .black
++        if navigationController?.viewControllers.first === self {
++            navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(close))
++        }
++        for (button, label) in [(plus, "Пополнить"), (send, "Отправить")] {
++            button.setTitle(label, for: .normal)
++            button.setTitleColor(.white, for: .normal)
++            button.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
++            button.backgroundColor = NGStore.shared.appearance.accent.color
++            button.layer.cornerRadius = 25
++            header.addSubview(button)
++        }
++        plus.addAction(UIAction { [weak self] _ in
++            guard let self else { return }
++            NGMoney.topUp(context: self.context, from: self.view)
++        }, for: .touchUpInside)
++        send.addAction(UIAction { [weak self] _ in
++            guard let self, NGMoney.localAccount(self.context) != nil else { return }
++            self.navigationController?.pushViewController(NGMoney.contacts(self.context), animated: true)
++        }, for: .touchUpInside)
++        observation = NGObservation { [weak self] note in
++            guard let self, note.userInfo?["id"] as? Int64 == self.context.account.id.int64 else { return }
++            self.tableView.reloadData()
++            self.view.setNeedsLayout()
++        }
++        accountObserver = NGObservation(NGStore.accountChanged) { [weak self] _ in self?.close() }
++    }
++
++    @objc private func close() { navigationController?.dismiss(animated: true) }
++
++    private func localInformation() {
++        NGPresentation.notice(self, title: "Локальный баланс", text: "Эта карточка не принимает платежи. Чтобы показать данные настоящего кошелька, выберите «Как в Telegram» в настройках баланса.")
++    }
++
++    override func viewDidLayoutSubviews() {
++        super.viewDidLayoutSubviews()
++        guard let value = values.gram else { return }
++        let display = NGGramAmount(value)
++        let presentation = context.sharedContext.currentPresentationData.with { $0 }
++        let width = tableView.bounds.width
++        let cardWidth = min(430, max(1, width - 32))
++        let left = floor((width - cardWidth) / 2)
++        let size = card.update(transition: .immediate, component: AnyComponent(WalletCardComponent(
++            theme: presentation.theme, balance: display.nano,
++            localAmountText: display.display(presentation.dateTimeFormat.decimalSeparator),
++            fiatCurrency: .usd, fiatRate: nil, dateTimeFormat: presentation.dateTimeFormat,
++            name: "Nesquik Gram", address: "", isVisible: view.window != nil,
++            cardPressed: { [weak self] in self?.localInformation() },
++            qrPressed: { [weak self] in self?.localInformation() },
++            qrAccessibilityLabel: "О локальном балансе"
++        )), environment: {}, containerSize: CGSize(width: cardWidth, height: 300))
++        if let content = card.view {
++            if content.superview !== header { header.addSubview(content) }
++            content.frame = CGRect(x: left, y: 10, width: size.width, height: size.height)
++        }
++        let w = floor((cardWidth - 10) / 2)
++        plus.frame = CGRect(x: left, y: size.height + 22, width: w, height: 50)
++        send.frame = CGRect(x: left + w + 10, y: size.height + 22, width: w, height: 50)
++        let frame = CGRect(x: 0, y: 0, width: width, height: size.height + 74)
++        if tableView.tableHeaderView !== header || header.bounds.size != frame.size {
++            header.frame = frame
++            tableView.tableHeaderView = header
++        }
++    }
++
++    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? { "Локальные операции" }
++    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
++        "Переводы видны только здесь и на вашем экране чата. Средства и сообщения не отправляются."
++    }
++    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { max(1, values.receipts.count) }
++    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
++        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
++        let list = values.receipts
++        guard list.indices.contains(indexPath.row) else {
++            cell.textLabel?.text = "Здесь появятся ваши переводы"
++            cell.textLabel?.textColor = .secondaryLabel
++            cell.selectionStyle = .none
++            return cell
++        }
++        let item = list[indexPath.row]
++        cell.textLabel?.text = item.recipient ?? "Локальный перевод"
++        cell.detailTextLabel?.text = DateFormatter.localizedString(from: item.timestamp, dateStyle: .medium, timeStyle: .short)
++        cell.detailTextLabel?.textColor = .secondaryLabel
++        let label = UILabel()
++        label.font = .monospacedDigitSystemFont(ofSize: 15, weight: .medium)
++        label.text = "−" + NGNumber.amount(item.micro, compact: true) + " GRAM"
++        label.adjustsFontSizeToFitWidth = true
++        label.sizeToFit()
++        label.frame.size.width = min(label.frame.width, tableView.bounds.width * 0.43)
++        cell.accessoryView = label
++        return cell
++    }
++    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
++        tableView.deselectRow(at: indexPath, animated: true)
++        let list = values.receipts
++        guard list.indices.contains(indexPath.row), NGMoney.localAccount(context) != nil else { return }
++        navigationController?.pushViewController(NGOperation(context: context, item: list[indexPath.row]), animated: true)
++    }
++}
+diff --git a/submodules/NesquikGramMod/Money/Operation.swift b/submodules/NesquikGramMod/Money/Operation.swift
+new file mode 100644
+index 0000000..056433a
+--- /dev/null
++++ b/submodules/NesquikGramMod/Money/Operation.swift
+@@ -0,0 +1,87 @@
++import UIKit
++import ComponentFlow
++import AccountContext
++import TelegramCore
++import TelegramPresentationData
++import WalletContext
++import WalletCardComponent
++import NesquikGramMod
++
++final class NGOperation: UIViewController {
++    private let context: AccountContext
++    private let item: NGReceipt
++    private let card = ComponentView<Empty>()
++    private let scroll = UIScrollView()
++    private let details = UILabel()
++    private let local = UILabel()
++    private let done = UIButton(type: .system)
++    private var observer: NGObservation?
++
++    init(context: AccountContext, item: NGReceipt) {
++        self.context = context
++        self.item = item
++        super.init(nibName: nil, bundle: nil)
++        title = "Операция"
++    }
++    required init?(coder: NSCoder) { return nil }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        overrideUserInterfaceStyle = .dark
++        view.backgroundColor = .black
++        view.addSubview(scroll)
++        scroll.contentInsetAdjustmentBehavior = .never
++        local.text = "Симуляция · Только на этом устройстве"
++        local.font = .systemFont(ofSize: 15, weight: .semibold)
++        local.textColor = .systemBlue
++        local.textAlignment = .center
++        local.adjustsFontSizeToFitWidth = true
++        scroll.addSubview(local)
++        let date = DateFormatter.localizedString(from: item.timestamp, dateStyle: .medium, timeStyle: .short)
++        details.text = "\(date)\n\nОстаток   \(NGNumber.amount(item.remaining)) GRAM\n\nСредства не списаны.\nПолучателю ничего не отправлено."
++        details.textColor = .secondaryLabel
++        details.font = .systemFont(ofSize: 16)
++        details.textAlignment = .center
++        details.numberOfLines = 0
++        scroll.addSubview(details)
++        done.setTitle("Готово", for: .normal)
++        done.setTitleColor(.white, for: .normal)
++        done.backgroundColor = NGStore.shared.appearance.accent.color
++        done.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
++        done.layer.cornerRadius = 25
++        done.addAction(UIAction { [weak self] _ in
++            guard let self, let nav = self.navigationController else { return }
++            if nav.viewControllers.first === self { nav.dismiss(animated: true) }
++            else { nav.popViewController(animated: true) }
++        }, for: .touchUpInside)
++        scroll.addSubview(done)
++        observer = NGObservation(NGStore.accountChanged) { [weak self] _ in self?.navigationController?.dismiss(animated: false) }
++    }
++
++    override func viewDidLayoutSubviews() {
++        super.viewDidLayoutSubviews()
++        scroll.frame = view.bounds.inset(by: view.safeAreaInsets)
++        let width = min(420, max(1, scroll.bounds.width - 32))
++        let left = floor((scroll.bounds.width - width) / 2)
++        let dateTimeFormat = context.sharedContext.currentPresentationData.with { $0 }.dateTimeFormat
++        let amount = NGGramAmount(item.micro)
++        let size = card.update(transition: .immediate, component: AnyComponent(WalletTransferCardComponent(
++            amount: amount.nano ?? 0, recipient: "", fiatCurrency: .usd, fiatRate: nil, dateTimeFormat: dateTimeFormat,
++            amountText: amount.display(dateTimeFormat.decimalSeparator),
++            recipientTitle: item.recipient ?? "Локальный перевод",
++            infoPressed: { [weak self] in
++                guard let self else { return }
++                NGPresentation.notice(self, title: "Только на устройстве", text: "Эта операция хранится в настройках Nesquik Gram. В сети транзакции нет.")
++            }
++        )), environment: {}, containerSize: CGSize(width: width, height: 300))
++        local.frame = CGRect(x: left, y: 17, width: width, height: 24)
++        if let content = card.view {
++            if content.superview !== scroll { scroll.addSubview(content) }
++            content.frame = CGRect(x: left, y: 54, width: width, height: size.height)
++        }
++        let h = details.sizeThatFits(CGSize(width: width, height: 500)).height
++        details.frame = CGRect(x: left, y: 80 + size.height, width: width, height: ceil(h))
++        done.frame = CGRect(x: left, y: max(scroll.bounds.height - 70, details.frame.maxY + 36), width: width, height: 50)
++        scroll.contentSize = CGSize(width: scroll.bounds.width, height: done.frame.maxY + 20)
++    }
++}
+diff --git a/submodules/NesquikGramMod/Sources/LocalData.swift b/submodules/NesquikGramMod/Sources/LocalData.swift
+index fcd9dd2..8855e04 100644
+--- a/submodules/NesquikGramMod/Sources/LocalData.swift
++++ b/submodules/NesquikGramMod/Sources/LocalData.swift
+@@ -87,12 +87,59 @@ public enum NGNumber {
+     }
+ }
+ 
++// Wallet components display nanograms. Larger values can still be displayed as
++// an exact string, but never wrap them to a misleading fiat equivalent.
++public struct NGGramAmount: Equatable {
++    public let micro: Int64
++    public var nano: Int64? {
++        let product = micro.multipliedReportingOverflow(by: 1000)
++        return product.overflow ? nil : product.partialValue
++    }
++    public init(_ value: Int64) { micro = value }
++    public func display(_ separator: String) -> String {
++        NGNumber.amount(micro).replacingOccurrences(of: ",", with: separator)
++    }
++}
++
++public struct NGAmountInput {
++    public private(set) var raw = ""
++    public var value: Int64 { NGNumber.parse(raw, fraction: true) ?? 0 }
++    public var text: String {
++        let parts = raw.split(separator: ".", omittingEmptySubsequences: false)
++        let whole = NGNumber.grouped(value / NGNumber.unit)
++        return parts.count < 2 ? whole : whole + "," + String(parts[1])
++    }
++    public init() {}
++
++    @discardableResult
++    public mutating func insert(_ digit: String) -> Bool {
++        let next: String
++        if [".", ","].contains(digit) {
++            guard !raw.contains(".") else { return false }
++            next = (raw.isEmpty ? "0" : raw) + "."
++        } else {
++            guard digit.utf8.count == 1, let byte = digit.utf8.first, (48 ... 57).contains(byte) else { return false }
++            next = (raw == "0" ? "" : raw) + digit
++        }
++        guard NGNumber.parse(next, fraction: true) != nil else { return false }
++        raw = next
++        return true
++    }
++    @discardableResult
++    public mutating func backspace() -> Bool {
++        guard !raw.isEmpty else { return false }
++        raw.removeLast()
++        return true
++    }
++}
++
+ public struct NGReceipt: Codable, Equatable {
+     public let id: UUID
+     public let timestamp: Date
+     public let peer: Int64
+     public let micro: Int64
+     public let remaining: Int64
++    public var recipient: String? = nil
+ }
+ 
+ // A gift is a display snapshot of the catalogue's Codable StarGift plus local flags.
+@@ -150,9 +197,18 @@ public struct NGValues: Codable, Equatable {
+         return true
+     }
+ 
+-    public mutating func preview(peer: Int64, micro: Int64, now: Date = Date()) -> NGReceipt? {
++    @discardableResult
++    public mutating func addGram(_ micro: Int64) -> Bool {
++        guard let gram, micro > 0 else { return false }
++        let sum = gram.addingReportingOverflow(micro)
++        guard !sum.overflow else { return false }
++        self.gram = sum.partialValue
++        return true
++    }
++
++    public mutating func preview(peer: Int64, micro: Int64, now: Date = Date(), recipient: String? = nil) -> NGReceipt? {
+         guard let gram, micro > 0, micro <= gram else { return nil }
+-        let item = NGReceipt(id: UUID(), timestamp: now, peer: peer, micro: micro, remaining: gram - micro)
++        let item = NGReceipt(id: UUID(), timestamp: now, peer: peer, micro: micro, remaining: gram - micro, recipient: recipient.map { String($0.prefix(80)) })
+         self.gram = item.remaining
+         receipts.insert(item, at: 0)
+         if receipts.count > 100 { receipts = Array(receipts.prefix(100)) }
+diff --git a/submodules/NesquikGramMod/Sources/Settings.swift b/submodules/NesquikGramMod/Sources/Settings.swift
+index e2cfee9..c3ef947 100644
+--- a/submodules/NesquikGramMod/Sources/Settings.swift
++++ b/submodules/NesquikGramMod/Sources/Settings.swift
+@@ -66,6 +66,7 @@ public final class NGSettingsController: UITableViewController, UISearchResultsU
+     private let account: Int64
+     private let realStars: Int64
+     private let openGifts: GiftAction
++    public var openMoney: GiftAction?
+     private let search = UISearchController(searchResultsController: nil)
+     private let groups: [[NGRow]] = [
+         [.glass, .blur, .typography],
+@@ -98,6 +99,14 @@ public final class NGSettingsController: UITableViewController, UISearchResultsU
+         tableView.sectionFooterHeight = 8
+         tableView.estimatedRowHeight = 48
+         tableView.keyboardDismissMode = .onDrag
++        let bar = UINavigationBarAppearance()
++        bar.configureWithOpaqueBackground()
++        bar.backgroundColor = UIColor(white: 0.015, alpha: 0.93)
++        bar.backgroundEffect = UIBlurEffect(style: .systemUltraThinMaterialDark)
++        bar.shadowColor = .clear
++        navigationItem.standardAppearance = bar
++        navigationItem.scrollEdgeAppearance = bar
++        navigationItem.compactAppearance = bar
+         navigationItem.backButtonTitle = "Назад"
+         navigationItem.leftBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "chevron.left"), style: .plain, target: self, action: #selector(close))
+         navigationItem.leftBarButtonItem?.accessibilityLabel = "Назад"
+@@ -147,6 +156,8 @@ public final class NGSettingsController: UITableViewController, UISearchResultsU
+         header.attributedText = title
+         let subtitle = UILabel()
+         subtitle.font = config.font.apply(.systemFont(ofSize: 11.5))
++        subtitle.adjustsFontSizeToFitWidth = true
++        subtitle.minimumScaleFactor = 0.76
+         subtitle.textColor = .secondaryLabel
+         subtitle.text = "Секретное меню разработчика"
+         subtitle.textAlignment = .center
+@@ -379,7 +390,7 @@ public final class NGSettingsController: UITableViewController, UISearchResultsU
+         let hint: String
+         switch row {
+         case .number: hint = "Введите 8 цифр после +888. Настоящий номер для входа останется прежним."
+-        case .gram: hint = "До шести знаков после запятой. Эта сумма доступна только для местных примеров перевода."
++        case .gram: hint = "До шести знаков после запятой. Установите сумму и откройте «Деньги». Переводы останутся на этом устройстве."
+         default: hint = "Задайте число или прибавьте к текущему. Изменения видны только вам."
+         }
+         let alert = UIAlertController(title: row.spec.label, message: invalid ?? hint, preferredStyle: .alert)
+@@ -411,6 +422,12 @@ public final class NGSettingsController: UITableViewController, UISearchResultsU
+         }
+         add("Установить", increment: false)
+         if row == .stars { add("Прибавить", increment: true) }
++        if row == .gram, value.gram != nil, let openMoney {
++            alert.addAction(UIAlertAction(title: "Открыть «Деньги»", style: .default) { [weak self] _ in
++                guard let self, self.account == NGStore.shared.account else { return }
++                openMoney(self)
++            })
++        }
+         alert.addAction(UIAlertAction(title: "Как в Telegram", style: .default) { [weak self] _ in
+             self?.change(refresh: true) {
+                 if row == .gram { $0.gram = nil }
+diff --git a/submodules/NesquikGramMod/Tests/main.swift b/submodules/NesquikGramMod/Tests/main.swift
+index 05182a7..97a70f8 100644
+--- a/submodules/NesquikGramMod/Tests/main.swift
++++ b/submodules/NesquikGramMod/Tests/main.swift
+@@ -29,6 +29,26 @@ check(NGNumber.phone("00310822") == "+888 0031 0822")
+ check(NGNumber.phone("0031X822") == nil)
+ check(NGNumber.phone("+788800310822") == nil)
+ check(NGNumber.phone("003108223") == nil)
++check(NGGramAmount(9434).nano == 9_434_000)
++check(NGGramAmount(.max).nano == nil)
++check(NGGramAmount(9434).display(".") == "0.009434")
++var input = NGAmountInput()
++check(input.text == "0" && !input.backspace())
++for digit in "500" { check(input.insert(String(digit))) }
++check(input.value == 500 * NGNumber.unit && input.text == "500")
++check(input.insert("0") && input.value == 5000 * NGNumber.unit)
++check(input.backspace() && input.value == 500 * NGNumber.unit)
++check(input.insert(",") && !input.insert(".") && input.text == "500,")
++for digit in "000001" { check(input.insert(String(digit))) }
++check(input.value == 500_000_001 && !input.insert("4"))
++check(!input.insert("") && !input.insert("-") && !input.insert("e"))
++var wallet = NGValues()
++check(!wallet.addGram(10))
++wallet.gram = 10
++check(!wallet.addGram(.max) && !wallet.addGram(-2))
++check(wallet.addGram(4) && wallet.gram == 14)
++check(wallet.preview(peer: 90, micro: 14, recipient: "Контакт")?.remaining == 0)
++check(wallet.receipts.first?.recipient == "Контакт")
+ check(store.account == nil)
+ store.activate(a)
+ check(store.account == a)
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/BUILD b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/BUILD
+index f675daf..350389e 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/BUILD
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/BUILD
+@@ -10,6 +10,7 @@ swift_library(
+         "-warnings-as-errors",
+     ],
+     deps = [
++        "//submodules/NesquikGramMod:Money",
+         "//submodules/NesquikGramMod:Gifts",
+         "//submodules/NesquikGramMod",
+         "//submodules/UrlWhitelist",
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
+index 89fb5c4..b9cf869 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
+@@ -2,6 +2,7 @@ import Foundation
+ import UIKit
+ import NesquikGramMod
+ import NesquikGramGifts
++import NesquikGramMoney
+ import AsyncDisplayKit
+ import Display
+ import TelegramCore
+@@ -115,6 +116,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+         let controller = NGSettingsController(account: context.account.id.int64, realStars: context.starsContext?.currentState?.balance.value ?? 0, openGifts: { owner in
+             NGGiftLibrary.open(context: context, from: owner)
+         })
++        controller.openMoney = { owner in NGMoney.open(context: context, from: owner) }
+         NGPresentation.show(controller, from: self.view)
+     }
+ 
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenSettingsActions.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenSettingsActions.swift
+index fc2a50f..dac0f79 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenSettingsActions.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenSettingsActions.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import UIKit
++import NesquikGramMoney
+ import Display
+ import AccountContext
+ import SwiftSignalKit
+@@ -308,6 +309,7 @@ extension PeerInfoScreenNode {
+                 push(self.context.sharedContext.makeStarsTransactionsScreen(context: self.context, starsContext: tonContext))
+             }
+         case .wallet:
++            if NGMoney.fallbackIfNeeded(context: self.context, from: self.view) { return }
+             guard WalletConfiguration.with(appConfiguration: self.context.currentAppConfiguration.with { $0 }).isAvailable else {
+                 // `wallet_available` can be stale (the `updateConfig` that turns it on is not replayed to an app that
+                 // was offline, and the periodic refresh is hourly), so the server is asked once before saying so.
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
+index 10d961f..5090dca 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
+@@ -156,7 +156,7 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
+             interaction.openSettings(.profile)
+         }))
+         
+-        if WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isAvailable {
++        if WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isAvailable || NGStore.shared.read(context.account.id.int64).gram != nil {
+             let balanceText: NSAttributedString
+             if let local = NGStore.shared.read(context.account.id.int64).gram {
+                 let display = NGNumber.amount(local).replacingOccurrences(of: ",", with: presentationData.dateTimeFormat.decimalSeparator)
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/BUILD b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/BUILD
+index c406302..4987bdb 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/BUILD
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/BUILD
+@@ -55,6 +55,7 @@ swift_library(
+         ":ProfileScreenBundle",
+     ],
+     deps = [
++        "//submodules/NesquikGramMod:Money",
+         "//submodules/NesquikGramMod",
+         "//submodules/AccountContext",
+         "//submodules/AccountUtils",
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsActions.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsActions.swift
+index da76cf7..95af502 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsActions.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsActions.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import UIKit
++import NesquikGramMoney
+ import Display
+ import SwiftSignalKit
+ import TelegramCore
+@@ -317,6 +318,7 @@ extension SettingsScreen {
+                 self.trimPush(context.sharedContext.makeStarsTransactionsScreen(context: context, starsContext: tonContext))
+             }
+         case .wallet:
++            if NGMoney.fallbackIfNeeded(context: context, from: self.view) { return }
+             guard WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isAvailable else {
+                 // `wallet_available` can be stale: the server is asked once before saying so (e777572b6c).
+                 if self.isRefreshingWalletAvailability {
+diff --git a/submodules/TelegramUI/Components/Wallet/WalletCardComponent/Sources/WalletCardComponent.swift b/submodules/TelegramUI/Components/Wallet/WalletCardComponent/Sources/WalletCardComponent.swift
+index bf9677d..2f3d96b 100644
+--- a/submodules/TelegramUI/Components/Wallet/WalletCardComponent/Sources/WalletCardComponent.swift
++++ b/submodules/TelegramUI/Components/Wallet/WalletCardComponent/Sources/WalletCardComponent.swift
+@@ -42,6 +42,7 @@ private final class WalletCardTransformView: WalletCardContentView {
+ public final class WalletCardComponent: Component {
+     public let theme: PresentationTheme
+     public let balance: Int64?
++    public let localAmountText: String?
+     public let fiatCurrency: WalletContext.FiatCurrency
+     public let fiatRate: WalletContext.FiatRate?
+     public let dateTimeFormat: PresentationDateTimeFormat
+@@ -56,6 +57,7 @@ public final class WalletCardComponent: Component {
+     public init(
+         theme: PresentationTheme = defaultDarkPresentationTheme,
+         balance: Int64?,
++        localAmountText: String? = nil,
+         fiatCurrency: WalletContext.FiatCurrency,
+         fiatRate: WalletContext.FiatRate?,
+         dateTimeFormat: PresentationDateTimeFormat,
+@@ -68,6 +70,7 @@ public final class WalletCardComponent: Component {
+     ) {
+         self.theme = theme
+         self.balance = balance
++        self.localAmountText = localAmountText
+         self.fiatCurrency = fiatCurrency
+         self.fiatRate = fiatRate
+         self.dateTimeFormat = dateTimeFormat
+@@ -83,7 +86,7 @@ public final class WalletCardComponent: Component {
+         if lhs.theme !== rhs.theme {
+             return false
+         }
+-        if lhs.balance != rhs.balance {
++        if lhs.balance != rhs.balance || lhs.localAmountText != rhs.localAmountText {
+             return false
+         }
+         if lhs.fiatCurrency != rhs.fiatCurrency || lhs.fiatRate != rhs.fiatRate {
+@@ -142,14 +145,18 @@ public final class WalletCardComponent: Component {
+                     self.summaryAccessibilityElement = element
+                 }
+                 var balanceText = "0"
+-                if let balance = component.balance {
++                if let localAmountText = component.localAmountText {
++                    balanceText = localAmountText
++                } else if let balance = component.balance {
+                     balanceText = formatTonAmountText(balance, dateTimeFormat: component.dateTimeFormat, maxDecimalPositions: 2)
+                 }
+                 var value = "\(balanceText) GRAM"
+                 if let balance = component.balance, let fiatRate = component.fiatRate {
+                     value += ", " + formatTonFiatValue(balance, divide: true, rate: fiatRate.unitsPerGram, currencySymbol: component.fiatCurrency.symbol, maxDecimalPositions: balance == 0 ? 0 : 2, dateTimeFormat: component.dateTimeFormat)
+                 }
+-                if !component.address.isEmpty {
++                if component.localAmountText != nil {
++                    value += ", локальный баланс"
++                } else if !component.address.isEmpty {
+                     value += ", " + component.address
+                 }
+                 element.accessibilityLabel = component.name
+@@ -914,7 +921,9 @@ public final class WalletCardComponent: Component {
+             self.backgroundView.update(cardSize: size, cornerRadius: cornerRadius)
+ 
+             let formattedBalance: String
+-            if let balance = component.balance {
++            if let localAmountText = component.localAmountText {
++                formattedBalance = localAmountText
++            } else if let balance = component.balance {
+                 formattedBalance = formatTonAmountText(
+                     balance,
+                     dateTimeFormat: component.dateTimeFormat,
+@@ -926,7 +935,7 @@ public final class WalletCardComponent: Component {
+ 
+             let integralText: String
+             let fractionalText: String
+-            if component.balance == nil || component.balance == 0 {
++            if component.localAmountText == nil && (component.balance == nil || component.balance == 0) {
+                 integralText = formattedBalance
+                 fractionalText = ""
+             } else if let decimalRange = formattedBalance.range(of: component.dateTimeFormat.decimalSeparator) {
+@@ -1278,7 +1287,7 @@ public final class WalletCardComponent: Component {
+                 )
+             }
+ 
+-            let addressText = formattedWalletAddress(component.address)
++            let addressText = component.localAmountText == nil ? formattedWalletAddress(component.address) : "Локальный баланс"
+ 
+             let _ = self.addressOutline.update(
+                 transition: transition,
+diff --git a/submodules/TelegramUI/Components/Wallet/WalletScreen/BUILD b/submodules/TelegramUI/Components/Wallet/WalletScreen/BUILD
+index 6ffa35d..03f4c72 100644
+--- a/submodules/TelegramUI/Components/Wallet/WalletScreen/BUILD
++++ b/submodules/TelegramUI/Components/Wallet/WalletScreen/BUILD
+@@ -12,6 +12,7 @@ swift_library(
+         "-warnings-as-errors",
+     ],
+     deps = [
++        "//submodules/NesquikGramMod:Money",
+         "//submodules/NesquikGramMod",
+         "//submodules/LottieBinding",
+         "//submodules/TelegramUI/Components/LottieComponent",
+diff --git a/submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletScreen.swift b/submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletScreen.swift
+index 8b31883..cabfa51 100644
+--- a/submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletScreen.swift
++++ b/submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletScreen.swift
+@@ -1,5 +1,7 @@
+ import Foundation
+ import UIKit
++import NesquikGramMod
++import NesquikGramMoney
+ import LocalAuthentication
+ import Display
+ import AccountContext
+@@ -347,6 +349,7 @@ private final class WalletNavigationBalanceComponent: Component {
+ 
+     let theme: PresentationTheme
+     let balance: Int64?
++    let localAmountText: String?
+     let fiatCurrency: WalletContext.FiatCurrency
+     let fiatRate: WalletContext.FiatRate?
+     let dateTimeFormat: PresentationDateTimeFormat
+@@ -354,12 +357,14 @@ private final class WalletNavigationBalanceComponent: Component {
+     init(
+         theme: PresentationTheme,
+         balance: Int64?,
++        localAmountText: String?,
+         fiatCurrency: WalletContext.FiatCurrency,
+         fiatRate: WalletContext.FiatRate?,
+         dateTimeFormat: PresentationDateTimeFormat
+     ) {
+         self.theme = theme
+         self.balance = balance
++        self.localAmountText = localAmountText
+         self.fiatCurrency = fiatCurrency
+         self.fiatRate = fiatRate
+         self.dateTimeFormat = dateTimeFormat
+@@ -369,7 +374,7 @@ private final class WalletNavigationBalanceComponent: Component {
+         if lhs.theme !== rhs.theme {
+             return false
+         }
+-        if lhs.balance != rhs.balance {
++        if lhs.balance != rhs.balance || lhs.localAmountText != rhs.localAmountText {
+             return false
+         }
+         if lhs.fiatCurrency != rhs.fiatCurrency || lhs.fiatRate != rhs.fiatRate {
+@@ -427,7 +432,9 @@ private final class WalletNavigationBalanceComponent: Component {
+             transition: ComponentTransition
+         ) -> CGSize {
+             let formattedBalance: String
+-            if let balance = component.balance {
++            if let localAmountText = component.localAmountText {
++                formattedBalance = localAmountText
++            } else if let balance = component.balance {
+                 formattedBalance = formatTonAmountText(
+                     balance,
+                     dateTimeFormat: component.dateTimeFormat,
+@@ -1967,6 +1974,17 @@ private final class WalletScreenComponent: Component {
+             })
+         }
+ 
++        // The original displayBalance is also used to calculate staking limits.
++        // Leave it unchanged. Only the two labels below get the local presentation.
++        private var ngObservation: NGObservation?
++        private var ngAmount: NGGramAmount?
++        private var ngHistory: UIButton?
++
++        private func ngOpenHistory() {
++            guard let context = self.component?.context else { return }
++            NGMoney.present(context: context, from: self)
++        }
++
+         private var displayBalance: Int64? {
+             guard let balance = self.walletState?.balance.currentValue else {
+                 return nil
+@@ -3612,7 +3630,8 @@ private final class WalletScreenComponent: Component {
+                 transition: transition,
+                 component: AnyComponent(WalletNavigationBalanceComponent(
+                     theme: environment.theme,
+-                    balance: self.displayBalance,
++                    balance: self.ngAmount == nil ? self.displayBalance : self.ngAmount?.nano,
++                    localAmountText: self.ngAmount?.display(environment.dateTimeFormat.decimalSeparator),
+                     fiatCurrency: self.walletState?.fiat.selectedCurrency ?? .usd,
+                     fiatRate: self.walletState?.fiat.selectedRate,
+                     dateTimeFormat: environment.dateTimeFormat
+@@ -3903,6 +3922,17 @@ private final class WalletScreenComponent: Component {
+             }
+             let hasEmptyTransactions = self.selectedSection == .transactions && transactions.isEmpty
+ 
++            let local = NGStore.shared.read(component.context.account.id.int64)
++            self.ngAmount = local.gram.map { NGGramAmount($0) }
++            let ngActive = self.ngAmount != nil
++            if self.ngObservation == nil {
++                self.ngObservation = NGObservation { [weak self] notification in
++                    guard let self, let account = self.component?.context.account.id.int64,
++                          notification.userInfo?["id"] as? Int64 == account else { return }
++                    self.componentState?.updated(transition: .easeInOut(duration: 0.2))
++                }
++            }
++
+             let headerLayout = self.updateHeader(
+                 component: component,
+                 availableSize: availableSize,
+@@ -3942,18 +3972,27 @@ private final class WalletScreenComponent: Component {
+                 transition: transition,
+                 component: AnyComponent(WalletCardComponent(
+                     theme: environment.theme,
+-                    balance: self.displayBalance,
++                    balance: self.ngAmount == nil ? self.displayBalance : self.ngAmount?.nano,
++                    localAmountText: self.ngAmount?.display(environment.dateTimeFormat.decimalSeparator),
+                     fiatCurrency: fiatCurrency,
+                     fiatRate: fiatRate,
+                     dateTimeFormat: environment.dateTimeFormat,
+                     name: self.accountName,
+-                    address: walletAddress ?? "",
++                    address: ngActive ? "" : (walletAddress ?? ""),
+                     isVisible: environment.isVisible,
+                     cardPressed: { [weak self] in
+-                        self?.openReceive()
++                        if ngActive || self?.ngAmount != nil {
++                            self?.ngOpenHistory()
++                        } else {
++                            self?.openReceive()
++                        }
+                     },
+                     qrPressed: { [weak self] in
+-                        self?.openReceive()
++                        if ngActive || self?.ngAmount != nil {
++                            self?.ngOpenHistory()
++                        } else {
++                            self?.openReceive()
++                        }
+                     },
+                     qrAccessibilityLabel: environment.strings.Wallet_Receive_ShowQR
+                 )),
+@@ -4025,9 +4064,14 @@ private final class WalletScreenComponent: Component {
+                             color: environment.theme.list.itemCheckColors.foregroundColor
+                         ))
+                     ),
+-                    isEnabled: walletAddress != nil,
++                    isEnabled: ngActive || walletAddress != nil,
+                     action: { [weak self] in
+-                        self?.openReceive()
++                        guard let self else { return }
++                        if ngActive || self.ngAmount != nil {
++                            NGMoney.topUp(context: component.context, from: self)
++                        } else {
++                            self.openReceive()
++                        }
+                     }
+                 )),
+                 environment: {},
+@@ -4063,10 +4107,15 @@ private final class WalletScreenComponent: Component {
+                             color: environment.theme.list.itemCheckColors.foregroundColor
+                         ))
+                     ),
+-                    isEnabled: walletAddress != nil && !self.isResolvingSigningAccess,
++                    isEnabled: (ngActive || walletAddress != nil) && !self.isResolvingSigningAccess,
+                     displaysProgress: self.isResolvingSigningAccess,
+                     action: { [weak self] in
+-                        self?.openSend()
++                        guard let self else { return }
++                        if ngActive || self.ngAmount != nil {
++                            NGMoney.send(context: component.context, from: self)
++                        } else {
++                            self.openSend()
++                        }
+                     }
+                 )),
+                 environment: {},
+@@ -4093,6 +4142,27 @@ private final class WalletScreenComponent: Component {
+ 
+             let buttonsHeight = max(addFundsButtonSize.height, sendButtonSize.height)
+             var contentHeight = buttonsOriginY + buttonsHeight
++            if ngActive {
++                let button: UIButton
++                if let current = self.ngHistory {
++                    button = current
++                } else {
++                    button = UIButton(type: .system)
++                    button.titleLabel?.font = .systemFont(ofSize: 14.0, weight: .medium)
++                    button.titleLabel?.adjustsFontSizeToFitWidth = true
++                    button.addAction(UIAction { [weak self] _ in self?.ngOpenHistory() }, for: .touchUpInside)
++                    self.topContentContainerView.addSubview(button)
++                    self.ngHistory = button
++                }
++                let detail = local.receipts.first.map { "−" + NGNumber.amount($0.micro, compact: true) + " GRAM" } ?? "Операции"
++                button.setTitle("Только на устройстве  ·  " + detail + "  ›", for: .normal)
++                button.setTitleColor(environment.theme.list.itemAccentColor, for: .normal)
++                button.frame = CGRect(x: environment.safeInsets.left + sideInset, y: contentHeight, width: cardWidth, height: 44.0)
++                contentHeight += 44.0
++            } else if let button = self.ngHistory {
++                button.removeFromSuperview()
++                self.ngHistory = nil
++            }
+             ComponentTransition.immediate.setFrame(
+                 view: self.topContentContainerView,
+                 frame: CGRect(
