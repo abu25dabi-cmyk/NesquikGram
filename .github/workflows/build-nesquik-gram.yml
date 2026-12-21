@@ -195,6 +195,19 @@ jobs:
               assert source.count(key) == 1, flag
               source = source.replace(key, "")
           p.write_text(source)
+          # For explicitly unsigned IPAs the packaging rule must not attempt
+          # to embed an absent profile. Signed builds retain their original checks.
+          rules = pathlib.Path('build-system/bazel-rules/rules_apple/apple/internal/ios_rules.bzl')
+          label = '    if platform_prerequisites.platform.is_device:'
+          marker = label + '\n        processor_partials.append(\n            partials.provisioning_profile_partial('
+          data = rules.read_text()
+          pos = data.index(marker, data.index('def _ios_application_impl('))
+          assert pos < data.index('    processor_result = processor.process(', data.index('def _ios_application_impl('))
+          replacement = '    if platform_prerequisites.platform.is_device and (provisioning_profile or "disable_legacy_signing" not in features):'
+          rules.write_text(data[:pos] + replacement + data[pos + len(label):])
+          if pathlib.Path('build-system/NesquikGram/prepare_ci.py').exists():
+              import runpy
+              runpy.run_path('build-system/NesquikGram/prepare_ci.py', run_name='__main__')
           PY
           cat >> .bazelrc <<FLAGS
 
@@ -226,6 +239,9 @@ jobs:
           df -h .
           du -sh "$HOME/.ng-deps" "$RUNNER_TEMP/ng-bazel" || :
           if [[ -e "$RUNNER_TEMP/build.log" ]]; then
+            echo '~~~text' >> "$GITHUB_STEP_SUMMARY"
+            tail -55 "$RUNNER_TEMP/build.log" | cut -c1-440 >> "$GITHUB_STEP_SUMMARY"
+            echo '~~~' >> "$GITHUB_STEP_SUMMARY"
             grep -iE '(^ERROR:|: error:|^FATAL:|^fatal:|error [0-9]+|^Exception:|^error:)' "$RUNNER_TEMP/build.log" | cut -c1-380 | tail -45 >> "$GITHUB_STEP_SUMMARY" || :
           fi
       - name: Cache dependency downloads only
