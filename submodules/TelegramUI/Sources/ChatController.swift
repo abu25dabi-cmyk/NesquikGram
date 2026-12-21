@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import NesquikGramMod
 import Postbox
 import SwiftSignalKit
 import Display
@@ -7761,6 +7762,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
 
     override public func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        NGWeatherView.enter(.chat, owner: self)
         self.forwardSideListAppearance(.didAppear, animated: animated)
         self.prewarmSideListPanel()
         // The chat's unread counters are on screen again: asked again if it was away.
@@ -8212,6 +8214,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
     
     override public func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        NGWeatherView.leave(self)
         self.forwardSideListAppearance(.didDisappear, animated: animated)
         self.chatDisplayNode.companionIsVisible = false
         // Covered by another screen or popped: its unread counters are not on screen.

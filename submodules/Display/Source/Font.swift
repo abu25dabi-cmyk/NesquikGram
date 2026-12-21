@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import NesquikGramMod
 
 public struct Font {
     public enum Design {
@@ -157,9 +158,19 @@ public struct Font {
         }
     }
 
+    private static var ngTextDesign: Design {
+        switch NGStore.shared.appearance.font {
+        case .system: return .regular
+        case .rounded: return .round
+        case .mono: return .monospace
+        case .serif: return .serif
+        }
+    }
+
     private static let cache = Cache()
     
     public static func with(size: CGFloat, design: Design = .regular, weight: Weight = .regular, width: Width = .standard, traits: Traits = []) -> UIFont {
+        let design: Design = design == .regular ? self.ngTextDesign : design
         let key = "\(size)_\(design.key)_\(weight.key)_\(width.key)_\(traits.rawValue)"
         
         if let cachedFont = self.cache.get(key) {
@@ -289,18 +300,26 @@ public struct Font {
     }
     
     public static func regular(_ size: CGFloat) -> UIFont {
+        let design = self.ngTextDesign
+        if design != .regular { return self.with(size: size, design: design, weight: .regular) }
         return UIFont.systemFont(ofSize: size)
     }
     
     public static func medium(_ size: CGFloat) -> UIFont {
+        let design = self.ngTextDesign
+        if design != .regular { return self.with(size: size, design: design, weight: .medium) }
         return UIFont.systemFont(ofSize: size, weight: UIFont.Weight.medium)
     }
     
     public static func semibold(_ size: CGFloat) -> UIFont {
+        let design = self.ngTextDesign
+        if design != .regular { return self.with(size: size, design: design, weight: .semibold) }
         return UIFont.systemFont(ofSize: size, weight: UIFont.Weight.semibold)
     }
     
     public static func bold(_ size: CGFloat) -> UIFont {
+        let design = self.ngTextDesign
+        if design != .regular { return self.with(size: size, design: design, weight: .bold) }
         if #available(iOS 8.2, *) {
             return UIFont.boldSystemFont(ofSize: size)
         } else {
@@ -313,6 +332,8 @@ public struct Font {
     }
     
     public static func light(_ size: CGFloat) -> UIFont {
+        let design = self.ngTextDesign
+        if design != .regular { return self.with(size: size, design: design, weight: .light) }
         return UIFont.systemFont(ofSize: size, weight: UIFont.Weight.light)
     }
     

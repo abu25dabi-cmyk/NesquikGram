@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import NesquikGramMod
 import Display
 import ComponentFlow
 import MeshTransform
@@ -99,6 +100,7 @@ final class LegacyGlassView: UIView {
     }
     
     private var params: Params?
+    private var ngBlur: Int?
     private var maskLayer: CAShapeLayer?
     
     private let backdropLayer: CALayer?
@@ -133,7 +135,11 @@ final class LegacyGlassView: UIView {
     func update(size: CGSize, shape: GlassBackgroundView.Shape, style: Style, transition: ComponentTransition) {
         let params = Params(size: size, shape: shape, style: style)
         let previousParams = self.params
-        if self.params == params {
+        let appearance = NGStore.shared.appearance
+        let blur: Int? = appearance.style == .system ? nil : appearance.blur
+        let blurChanged = blur != self.ngBlur
+        self.ngBlur = blur
+        if self.params == params && !blurChanged {
             return
         }
         self.params = params
@@ -142,7 +148,7 @@ final class LegacyGlassView: UIView {
             return
         }
         
-        if previousParams?.style != style {
+        if previousParams?.style != style || blurChanged {
             if let blurFilter = CALayer.blur(), let colorMatrixFilter = CALayer.colorMatrix() {
                 switch style {
                 case .clear:
@@ -155,6 +161,7 @@ final class LegacyGlassView: UIView {
                     blurFilter.setValue(2.0 as NSNumber, forKey: "inputRadius")
                 }
                 
+                if let blur { blurFilter.setValue(NSNumber(value: Double(blur) * 0.3), forKey: "inputRadius") }
                 var matrix: [Float32] = [
                     2.6705, -1.1087999, -0.1117, 0.0, 0.049999997,
                     -0.3295, 1.8914, -0.111899994, 0.0, 0.049999997,

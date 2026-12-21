@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import NesquikGramMod
 import Display
 import ComponentFlow
 import ComponentDisplayAdapters
@@ -648,6 +649,15 @@ public class GlassBackgroundView: UIView {
     }
     
     public private(set) var params: Params?
+    private var ngGlass: NGAppearance?
+    private var ngGlassSize: CGSize = .zero
+    private var ngObserver: NGObservation?
+    private func ngRefreshGlass() {
+        guard let p = self.params else { return }
+        let current = NGStore.shared.appearance
+        if let last = self.ngGlass, last.style == current.style && last.blur == current.blur && last.transparency == current.transparency { return }
+        self.update(size: self.ngGlassSize, shape: p.shape, isDark: p.isDark, tintColor: p.tintColor, isInteractive: p.isInteractive, isVisible: p.isVisible, transition: .immediate)
+    }
     /// The shape the legacy shadow image was drawn for (the clamped radii for a custom one).
     private var shadowImageShape: Shape?
 
@@ -807,6 +817,11 @@ public class GlassBackgroundView: UIView {
 
     func update(size: CGSize, shape: Shape, isDark: Bool, tintColor: TintColor, isInteractive: Bool = false, isVisible: Bool = true, transition: ComponentTransition) {
         
+        let ng = NGStore.shared.appearance
+        let changed = self.ngGlass?.style != ng.style || self.ngGlass?.blur != ng.blur || self.ngGlass?.transparency != ng.transparency
+        self.ngGlass = ng
+        self.ngGlassSize = size
+        if changed { self.applyNativeBlurRadius() }
         if let glassHighlightRecognizer = self.glassHighlightRecognizer {
             glassHighlightRecognizer.isEnabled = isInteractive
         }
@@ -900,7 +915,7 @@ public class GlassBackgroundView: UIView {
         }
         
         let params = Params(shape: shape, isDark: isDark, tintColor: tintColor, isInteractive: isInteractive, isVisible: isVisible)
-        if self.params != params {
+        if self.params != params || changed {
             self.params = params
             
             if let shadowView = self.shadowView {
@@ -948,11 +963,12 @@ public class GlassBackgroundView: UIView {
                         borderWidthFactor = 1.0
                     }
                 }
+                let ngFill = ng.materialTint(fillColor, dark: isDark) ?? fillColor
                 switch shape {
                 case let .roundedRect(cornerRadius):
-                    foregroundView.image = GlassBackgroundView.generateLegacyGlassImage(size: CGSize(width: cornerRadius * 2.0, height: cornerRadius * 2.0), inset: shadowInset, borderWidthFactor: borderWidthFactor, isDark: isDark, fillColor: fillColor)
+                    foregroundView.image = GlassBackgroundView.generateLegacyGlassImage(size: CGSize(width: cornerRadius * 2.0, height: cornerRadius * 2.0), inset: shadowInset, borderWidthFactor: borderWidthFactor, isDark: isDark, fillColor: ngFill)
                 case let .customRoundedRect(cornerRadii):
-                    foregroundView.image = GlassBackgroundView.generateLegacyGlassImage(cornerRadii: GlassBackgroundView.clampedCornerRadii(size: size, cornerRadii: cornerRadii), inset: shadowInset, borderWidthFactor: borderWidthFactor, isDark: isDark, fillColor: fillColor)
+                    foregroundView.image = GlassBackgroundView.generateLegacyGlassImage(cornerRadii: GlassBackgroundView.clampedCornerRadii(size: size, cornerRadii: cornerRadii), inset: shadowInset, borderWidthFactor: borderWidthFactor, isDark: isDark, fillColor: ngFill)
                 }
                 #if DEBUG
                 //foregroundView.image = nil
@@ -965,8 +981,9 @@ public class GlassBackgroundView: UIView {
                         
                         if isVisible {
                             let nativeTint = tintColor.nativeEffect(isDark: isDark)
-                            let glassEffectValue = UIGlassEffect(style: nativeTint.isClear ? .clear : .regular)
-                            glassEffectValue.tintColor = nativeTint.color
+                            let clear = ng.style == .system ? nativeTint.isClear : (ng.style == .glass && ng.transparency >= 60)
+                            let glassEffectValue = UIGlassEffect(style: clear ? .clear : .regular)
+                            glassEffectValue.tintColor = ng.materialTint(nativeTint.color, dark: isDark)
                             glassEffectValue.isInteractive = isInteractive
                             glassEffect = glassEffectValue
                         }
@@ -1024,13 +1041,16 @@ public class GlassBackgroundView: UIView {
     
     override public func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
+        self.ngObserver = newWindow == nil ? nil : NGObservation(NGStore.appearanceChanged) { [weak self] _ in self?.ngRefreshGlass() }
+        if newWindow != nil { self.ngRefreshGlass() }
     }
 
     private func applyNativeBlurRadius() {
         guard let nativeParamsView = self.nativeParamsView else {
             return
         }
-        let radius = Double(self.nativeBlurRadius ?? 0.0)
+        let config = NGStore.shared.appearance
+        let radius = config.style == .system ? Double(self.nativeBlurRadius ?? 0.0) : max(0.01, Double(config.blur) * 0.36)
         if radius == 0.0 && nativeParamsView.glassBlurRadius == 0.0 {
             return
         }
@@ -1050,6 +1070,7 @@ public class GlassBackgroundView: UIView {
 }
 
 public final class GlassBackgroundContainerView: UIView {
+    private var ngObserver: NGObservation?
     private final class ContentView: UIView {
     }
     
@@ -1196,7 +1217,8 @@ public final class GlassBackgroundContainerView: UIView {
         guard let nativeParamsView = self.nativeParamsView else {
             return
         }
-        let radius = Double(self.nativeBlurRadius ?? 0.0)
+        let config = NGStore.shared.appearance
+        let radius = config.style == .system ? Double(self.nativeBlurRadius ?? 0.0) : max(0.01, Double(config.blur) * 0.36)
         if radius == 0.0 && nativeParamsView.glassBlurRadius == 0.0 {
             return
         }
@@ -1238,6 +1260,8 @@ public final class GlassBackgroundContainerView: UIView {
 
     override public func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
+        self.ngObserver = newWindow == nil ? nil : NGObservation(NGStore.appearanceChanged) { [weak self] _ in self?.applyNativeBlurRadius() }
+        if newWindow != nil { self.applyNativeBlurRadius() }
     }
 }
 

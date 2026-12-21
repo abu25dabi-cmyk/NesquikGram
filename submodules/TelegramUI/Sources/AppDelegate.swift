@@ -1928,6 +1928,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
 
         self.mainWindow?.updateDeviceMetrics()
         self.window?.makeKeyAndVisible()
+        if let window = self.window { NGWeatherView.install(in: window) }
 
         for context in connectionOptions.urlContexts {
             let url = context.url
