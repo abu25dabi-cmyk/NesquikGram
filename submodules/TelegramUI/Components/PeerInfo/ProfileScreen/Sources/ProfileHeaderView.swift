@@ -154,6 +154,7 @@ final class ProfileHeaderView: UIView {
     private var nameLabels: [ProfileTintText] = []
     private var nameMasks: [CAGradientLayer] = []
     private let badge = ComponentView<Empty>()
+    private let ngExtraPremium = ComponentView<Empty>()
     /// The name's emoji status, else its badge (the Premium star): Settings' Set Emoji Status row and link open the status
     /// picker there (today's anchor: the credibility icon, the status when one is set).
     var badgeView: UIView? {
@@ -240,7 +241,7 @@ final class ProfileHeaderView: UIView {
 
     /// The views beside the name and the status that move with them (the badge, the level).
     var nameFollowers: [UIView] {
-        return [self.verificationMark.view, self.statusMark.view, self.badge.view].compactMap { view in
+        return [self.verificationMark.view, self.statusMark.view, self.ngExtraPremium.view, self.badge.view].compactMap { view in
             guard let view, !view.isHidden else {
                 return nil
             }
@@ -256,6 +257,9 @@ final class ProfileHeaderView: UIView {
         var right: CGFloat = 0.0
         if snapshot.emojiStatusFileId != nil {
             right += ProfileHeaderView.badgeGap + ProfileHeaderView.emojiStatusBadgeSize
+        }
+        if snapshot.ngExtraPremiumMark {
+            right += (right > 0.0 ? 4.0 : ProfileHeaderView.badgeGap) + ProfileHeaderView.largeBadgeSize
         }
         let credibilitySize = ProfileHeaderView.badgeSize(snapshot.badge)
         if credibilitySize > 0.0 {
@@ -617,6 +621,7 @@ final class ProfileHeaderView: UIView {
 
         // VoiceOver reads the name as the screen's title, with the mark drawn beside it (today's, PeerInfoHeaderNode).
         var nameAccessibilityLabel = snapshot.title
+        if snapshot.ngExtraPremiumMark { nameAccessibilityLabel += ", \(strings.Premium_Premium)" }
         switch snapshot.badge {
         case .verified:
             nameAccessibilityLabel += ", \(strings.VoiceOver_Common_Verified)"
@@ -697,6 +702,32 @@ final class ProfileHeaderView: UIView {
                 transition.setFrame(view: view, frame: frame)
                 self.rest.markCenters[ObjectIdentifier(view)] = CGPoint(x: frame.midX, y: frame.midY)
             }
+        }
+
+        if snapshot.ngExtraPremiumMark {
+            let side = ProfileHeaderView.largeBadgeSize
+            let size = CGSize(width: side, height: side)
+            let _ = self.ngExtraPremium.update(
+                transition: markTransition,
+                component: AnyComponent(EmojiStatusComponent(
+                    context: context, animationCache: context.animationCache, animationRenderer: context.animationRenderer,
+                    content: .premium(color: colors.premiumBadge), size: size, isVisibleForAnimations: true,
+                    useSharedAnimation: true, action: nil
+                )), environment: {}, containerSize: size
+            )
+            if let star = self.ngExtraPremium.view {
+                if star.superview == nil { self.addSubview(star) }
+                star.isUserInteractionEnabled = false
+                star.isHidden = false
+                star.alpha = 1.0
+                star.transform = .identity
+                let frame = CGRect(x: credibilityMinX, y: lastLineCenterY - side / 2.0, width: side, height: side)
+                transition.setFrame(view: star, frame: frame)
+                self.rest.markCenters[ObjectIdentifier(star)] = CGPoint(x: frame.midX, y: frame.midY)
+                credibilityMinX = frame.maxX + 4.0
+            }
+        } else {
+            self.ngExtraPremium.view?.isHidden = true
         }
 
         // The credibility mark, after the emoji status (or 6 pt after the last line).
@@ -1032,7 +1063,7 @@ final class ProfileHeaderView: UIView {
         writer.center(self.titleLineLabel, CGPoint(x: rest.bandMidX + titles.titleShift - titles.nameCenter.x + nameSize.width / 2.0, y: nameSize.height / 2.0))
         writer.transform(self.titleLineLabel, CGAffineTransform(scaleX: titles.titleLineScale, y: titles.titleLineScale))
         writer.alpha(self.titleLineLabel, titles.titleLineAlpha)
-        for view in [self.verificationMark.view, self.statusMark.view, self.badge.view] {
+        for view in [self.verificationMark.view, self.statusMark.view, self.ngExtraPremium.view, self.badge.view] {
             guard let view, let markRest = rest.markCenters[ObjectIdentifier(view)] else {
                 continue
             }

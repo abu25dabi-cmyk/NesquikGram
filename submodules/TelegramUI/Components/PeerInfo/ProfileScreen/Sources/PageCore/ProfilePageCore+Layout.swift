@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import NesquikGramMod
 import Display
 import ComponentFlow
 import TelegramCore
@@ -107,9 +108,12 @@ extension ProfilePageCore {
         }
         var balanceAmount: String?
         let balanceTitle = strings.Wallet_Send_Balance("").string.trimmingCharacters(in: .whitespacesAndNewlines)
-        if profileShowsWalletBalance(balanceNano: snapshot.walletBalanceNano), let balance = snapshot.walletBalanceNano {
-            let amount = formatTonAmountText(balance, dateTimeFormat: dateTimeFormat, maxDecimalPositions: 2)
-            balanceAmount = amount
+        if snapshot.isMyProfile, let micro = NGStore.shared.read(context.account.id.int64).gram {
+            balanceAmount = NGNumber.amount(micro, compact: true).replacingOccurrences(of: ",", with: dateTimeFormat.decimalSeparator)
+        } else if profileShowsWalletBalance(balanceNano: snapshot.walletBalanceNano), let balance = snapshot.walletBalanceNano {
+            balanceAmount = formatTonAmountText(balance, dateTimeFormat: dateTimeFormat, maxDecimalPositions: 2)
+        }
+        if let amount = balanceAmount {
             input.balancePillSize = ProfileHeaderPillView.measure(ProfileHeaderView.balanceContent(title: balanceTitle, amount: amount, decimalSeparator: dateTimeFormat.decimalSeparator, color: .white, iconColor: .white), style: ProfileHeaderPillView.balanceStyle)
         }
 

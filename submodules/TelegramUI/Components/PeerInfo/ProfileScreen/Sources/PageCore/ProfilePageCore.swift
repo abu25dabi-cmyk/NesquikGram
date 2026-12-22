@@ -1,5 +1,8 @@
 import Foundation
 import UIKit
+import NesquikGramMod
+import NesquikGramGifts
+import NesquikGramMoney
 import Display
 import AsyncDisplayKit
 import SwiftSignalKit
@@ -20,6 +23,25 @@ import TelegramPresentationData
 /// (`ProfilePageCoreHost`) and its controller serves it (`ProfilePageCoreController`); the profile's view is the first
 /// host, the Settings tab the second.
 final class ProfilePageCore {
+    private var ngEntrance: NGEntrance?
+    private var ngObservation: NGObservation?
+    private var ngOwnHeader: Bool {
+        guard let context = self.context, self.snapshot?.isMyProfile == true,
+              self.peerId == context.account.peerId, self.peer?.id == context.account.peerId,
+              self.host?.pageCoreIsEditing == false, self.host?.pageCoreIsSearching == false,
+              self.host?.pageCoreIsLent == false else { return false }
+        return NGStore.shared.account == context.account.id.int64
+    }
+
+    private func ngOpen() {
+        guard self.ngOwnHeader, let context = self.context else { return }
+        let menu = NGSettingsController(account: context.account.id.int64, realStars: context.starsContext?.currentState?.balance.value ?? 0, openGifts: { owner in
+            NGGiftLibrary.open(context: context, from: owner)
+        })
+        menu.openMoney = { owner in NGMoney.open(context: context, from: owner) }
+        NGPresentation.show(menu, from: self.headerView)
+    }
+
     weak var host: ProfilePageCoreHost?
     weak var controller: ProfilePageCoreController?
     /// The host's account and look (`component.context`, `component.presentationData`), set at each update.
@@ -247,13 +269,30 @@ final class ProfilePageCore {
         self.pocketView.addSubview(self.headerColorPocketView)
         self.wirePage()
         self.wireHeader()
+        self.ngEntrance = NGEntrance(in: view, titleHit: { [weak self, weak view] point in
+            guard let self, let view else { return false }
+            let name = self.headerView.nameContainer
+            let frame = name.convert(name.bounds, to: view)
+            return name.window != nil && !name.isHidden && name.alpha > 0.1 &&
+                !frame.isEmpty && frame.insetBy(dx: -6, dy: -6).contains(point)
+        }, enabled: { [weak self] in self?.ngOwnHeader ?? false }, open: { [weak self] in self?.ngOpen() })
+        self.ngObservation = NGObservation { [weak self] event in
+            guard let self, let context = self.context, self.snapshot?.isMyProfile == true,
+                  event.userInfo?["id"] as? Int64 == context.account.id.int64 else { return }
+            self.host?.pageCoreNeedsUpdate(transition: .immediate)
+        }
     }
 
     /// The header's and the photo's taps: the avatar (stories, the photo, the gallery), its menu, the expanded photo's
     /// middle (the gallery) and story-set indicator, VoiceOver's activate (closes the photo).
     private func wireHeader() {
         self.headerView.onAvatarTap = { [weak self] in
-            self?.avatarTapped()
+            guard let self else { return }
+            if self.ngOwnHeader, let entrance = self.ngEntrance {
+                entrance.avatar { [weak self] in self?.avatarTapped() }
+            } else {
+                self.avatarTapped()
+            }
         }
         // The expanded photo's middle opens the gallery (slice 2c, the user's ruling); its story-set indicator, the
         // stories.

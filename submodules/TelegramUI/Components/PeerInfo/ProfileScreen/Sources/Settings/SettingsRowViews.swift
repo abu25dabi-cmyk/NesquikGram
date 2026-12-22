@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import NesquikGramMod
 import Display
 import ComponentFlow
 import TelegramCore
@@ -169,7 +170,10 @@ enum SettingsRowBuilder {
                     cardRows.append(disclosure("myProfile", icon: PresentationResourcesSettings.myProfile, title: strings.Settings_MyProfile, destination: .profile))
                 case let .wallet(showsBalance):
                     let value: ProfileDisclosureRowContent.Value
-                    if showsBalance, let balance = data.globalSettings?.walletBalance {
+                    if let local = NGStore.shared.read(context.account.id.int64).gram {
+                        let amount = NGGramAmount(local).display(dateTimeFormat.decimalSeparator)
+                        value = .attributed(balanceText(amount, fontSize: c.fontSize, color: c.colors.label, dateTimeFormat: dateTimeFormat))
+                    } else if showsBalance, let balance = data.globalSettings?.walletBalance {
                         value = .attributed(walletBalanceText(balance, fontSize: c.fontSize, color: c.colors.label, dateTimeFormat: dateTimeFormat))
                     } else {
                         value = .none
@@ -224,7 +228,9 @@ enum SettingsRowBuilder {
                     cardRows.append(disclosure("premium", icon: PresentationResourcesSettings.premium, title: strings.Settings_Premium, destination: .premium))
                 case let .stars(showsBalance):
                     var value: ProfileDisclosureRowContent.Value = .none
-                    if showsBalance, let starsState = data.starsState {
+                    if let local = NGStore.shared.read(context.account.id.int64).stars {
+                        value = .attributed(balanceText(NGNumber.grouped(local), fontSize: c.fontSize, color: c.colors.label, dateTimeFormat: dateTimeFormat))
+                    } else if showsBalance, let starsState = data.starsState {
                         value = .attributed(balanceText(formatStarsAmountText(starsState.balance, dateTimeFormat: dateTimeFormat), fontSize: c.fontSize, color: c.colors.label, dateTimeFormat: dateTimeFormat))
                     }
                     cardRows.append(disclosure("stars", icon: PresentationResourcesSettings.stars, title: strings.Settings_Stars, value: value, destination: .stars))
@@ -261,6 +267,7 @@ enum SettingsRowBuilder {
 /// The facts the Settings model needs, from the settings data (today's `settingsItems` reads).
 func settingsFacts(data: PeerInfoScreenData, context: AccountContext) -> SettingsFacts {
     var f = SettingsFacts()
+    let local = NGStore.shared.read(context.account.id.int64)
     if case let .user(user) = data.peer {
         f.isPremium = user.isPremium
         f.hasEmojiStatus = user.emojiStatus != nil
@@ -277,7 +284,7 @@ func settingsFacts(data: PeerInfoScreenData, context: AccountContext) -> Setting
         }
         f.suggestion = settingsSuggestion(gracePremium: settings.premiumGracePeriod, validatePhone: settings.suggestPhoneNumberConfirmation && isUser, validatePassword: settings.suggestPasswordConfirmation, setupPassword: settings.suggestPasswordSetup)
         f.otherAccounts = settings.accountsAndPeers.map { SettingsAccount(id: $0.0.account.id.int64, unread: $0.2) }
-        f.walletAvailable = WalletConfiguration.with(appConfiguration: appConfiguration).isAvailable
+        f.walletAvailable = local.gram != nil || WalletConfiguration.with(appConfiguration: appConfiguration).isAvailable
         f.walletBalanceNano = settings.walletBalance
         if !settings.proxySettings.servers.isEmpty {
             if settings.proxySettings.enabled, let activeServer = settings.proxySettings.activeServer {
@@ -318,7 +325,10 @@ func settingsFacts(data: PeerInfoScreenData, context: AccountContext) -> Setting
     f.powerSavingOn = data.isPowerSavingEnabled == true
     f.premiumDisabled = PremiumConfiguration.with(appConfiguration: appConfiguration).isPremiumDisabled
     f.contextIsPremium = context.isPremium
-    if let starsState = data.starsState {
+    if let stars = local.stars {
+        f.starsValue = stars
+        f.starsIsPositive = stars > 0
+    } else if let starsState = data.starsState {
         f.starsValue = starsState.balance.value
         f.starsIsPositive = starsState.balance > StarsAmount.zero
     }

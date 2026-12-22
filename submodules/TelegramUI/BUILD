@@ -82,6 +82,7 @@ swift_library(
         "//conditions:default": [],
     }),
     deps = [
+        "//submodules/NesquikGramMod:Money",
         "//submodules/NesquikGramMod",
         "//submodules/CrashReporting:CrashReporting",
         "//third-party/recaptcha:RecaptchaEnterprise",

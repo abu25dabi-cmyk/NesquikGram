@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import NesquikGramMod
 import Display
 import SwiftSignalKit
 import TelegramCore
@@ -306,6 +307,7 @@ public final class SettingsScreen: ViewControllerComponentContainer, PeerInfoScr
 
     override public func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        NGWeatherView.enter(.profile, owner: self)
         preheatQrCode()
         self.refreshPersonalChannelsIfNeeded()
     }
@@ -343,6 +345,7 @@ public final class SettingsScreen: ViewControllerComponentContainer, PeerInfoScr
 
     override public func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        NGWeatherView.leave(self)
         if self.collapsesPhotoOnDisappear {
             self.collapsesPhotoOnDisappear = false
             if self.parent == nil {

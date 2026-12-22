@@ -206,6 +206,12 @@ public struct NGValues: Codable, Equatable {
         return true
     }
 
+    public func chatPreview(peer: Int64, now: Date = Date()) -> NGReceipt? {
+        guard gram != nil, let item = receipts.first(where: { $0.peer == peer }) else { return nil }
+        let age = now.timeIntervalSince(item.timestamp)
+        return age >= 0 && age < 1800 ? item : nil
+    }
+
     public mutating func preview(peer: Int64, micro: Int64, now: Date = Date(), recipient: String? = nil) -> NGReceipt? {
         guard let gram, micro > 0, micro <= gram else { return nil }
         let item = NGReceipt(id: UUID(), timestamp: now, peer: peer, micro: micro, remaining: gram - micro, recipient: recipient.map { String($0.prefix(80)) })

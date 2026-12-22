@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import NesquikGramGifts
 import Display
 import AsyncDisplayKit
 import TelegramCore
@@ -191,6 +192,12 @@ extension ProfilePageCore {
             orbits = ProfileGiftOrbitsView(context: context, motion: self.motion)
             orbits.isPageVisible = self.giftOrbitsVisible
             orbits.onTap = { [weak self] slug in
+                if slug.hasPrefix("local:") {
+                    guard let self, let context = self.context, self.peerId == context.account.peerId,
+                          let id = UUID(uuidString: String(slug.dropFirst(6))) else { return }
+                    NGGiftLibrary.show(id, context: context, from: self.headerView)
+                    return
+                }
                 self?.controller?.pageCoreRoute(.openUniqueGift(slug: slug), source: .none)
             }
             // The formation dances to this peer's music, as much as the groove (none under Reduce Motion: spec §7).

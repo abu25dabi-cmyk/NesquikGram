@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import NesquikGramMod
 import TelegramCore
 import TelegramPresentationData
 import TelegramStringFormatting
@@ -91,13 +92,15 @@ extension ProfileSnapshot {
         }
 
         let premiumConfiguration = PremiumConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 })
+        let ng = isMyProfile && user.id == context.account.peerId && !peer.isFake && !peer.isScam
+            ? NGStore.shared.read(context.account.id.int64) : nil
         let badges = profileBadges(
-            isVerified: peer.isVerified,
+            isVerified: peer.isVerified || ng?.verified == true,
             isFake: peer.isFake,
             isScam: peer.isScam,
             emojiStatusFileId: emojiStatusFileId,
-            isPremium: peer.isPremium,
-            isPremiumEnabled: !premiumConfiguration.isPremiumDisabled,
+            isPremium: peer.isPremium || ng?.premium == true,
+            isPremiumEnabled: !premiumConfiguration.isPremiumDisabled || ng?.premium == true,
             // Saved Messages' rule; My Profile shows the account's marks as today's (PeerInfoHeaderNode.swift:713).
             isOwnPeer: peer.id == context.account.peerId && !isMyProfile,
             isSuspiciousPeer: isSuspiciousPeer,
@@ -174,7 +177,7 @@ extension ProfileSnapshot {
             isFake: user.isFake,
             isScam: user.isScam,
             isBlocked: cachedUserData?.isBlocked ?? false,
-            phone: user.phone.flatMap { $0.isEmpty ? nil : formatPhoneNumber(context: context, number: $0) },
+            phone: ng?.phone ?? user.phone.flatMap { $0.isEmpty ? nil : formatPhoneNumber(context: context, number: $0) },
             usernames: usernames,
             birthday: birthday,
             about: cachedUserData?.about,
@@ -261,7 +264,10 @@ extension ProfileSnapshot {
             // My Profile (slice 7b, O §2-§4): the constant "online", no buttons, no contact rows, the rows' own menus;
             // nothing to report. Edit mode is Task 3's.
             self.isMyProfile = true
-            self.statusText = strings.Presence_online
+            self.ngExtraPremiumMark = ng?.premium == true && badge != .premium
+            var ngDetails = [ng?.phone ?? strings.Presence_online]
+            if let stars = ng?.stars { ngDetails.append("★ " + NGNumber.grouped(stars)) }
+            self.statusText = ngDetails.joined(separator: " • ")
             self.buttons = []
             self.headerHasMore = false
             self.canReport = false

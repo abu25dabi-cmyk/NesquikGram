@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import NesquikGramMod
+import NesquikGramMoney
 import Postbox
 import SwiftSignalKit
 import Display
@@ -265,7 +266,10 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
     var didSetupDropToPaste: Bool = false
     
     let context: AccountContext
-    public internal(set) var chatLocation: ChatLocation
+    private weak var ngChatReceipt: NGChatReceipt?
+    public internal(set) var chatLocation: ChatLocation {
+        didSet { self.ngChatReceipt?.removeFromSuperview() }
+    }
     public internal(set) var subject: ChatControllerSubject?
     var initialTextInputState: ChatTextInputState?
     
@@ -7763,6 +7767,10 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
     override public func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         NGWeatherView.enter(.chat, owner: self)
+        if self.subject == nil, case .standard(.default) = self.presentationInterfaceState.mode,
+           case let .peer(peerId) = self.chatLocation, peerId.namespace == Namespaces.Peer.CloudUser {
+            self.ngChatReceipt = NGChatReceipt.attach(context: self.context, peer: peerId.toInt64(), in: self.view)
+        }
         self.forwardSideListAppearance(.didAppear, animated: animated)
         self.prewarmSideListPanel()
         // The chat's unread counters are on screen again: asked again if it was away.
@@ -8215,6 +8223,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
     override public func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         NGWeatherView.leave(self)
+        self.ngChatReceipt?.removeFromSuperview()
         self.forwardSideListAppearance(.didDisappear, animated: animated)
         self.chatDisplayNode.companionIsVisible = false
         // Covered by another screen or popped: its unread counters are not on screen.

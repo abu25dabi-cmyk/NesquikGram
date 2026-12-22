@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import NesquikGramMod
 import Display
 import SwiftSignalKit
 import ComponentFlow
@@ -170,7 +171,9 @@ final class SettingsScreenComponent: Component {
                 return ""
             }
             var parts: [String] = []
-            if let phone = user.phone, !phone.isEmpty {
+            if user.id == context.account.peerId, let local = NGStore.shared.read(context.account.id.int64).phone {
+                parts.append(local)
+            } else if let phone = user.phone, !phone.isEmpty {
                 parts.append(formatPhoneNumber(context: context, number: phone))
             }
             if let username = user.addressName, !username.isEmpty {

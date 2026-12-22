@@ -2,6 +2,7 @@ import Foundation
 import MessageWidget
 import MessageWidgetStorage
 import UIKit
+import NesquikGramMod
 import Display
 import SwiftSignalKit
 import ComponentFlow
@@ -1059,6 +1060,7 @@ public final class ProfileScreen: ViewControllerComponentContainer, PeerInfoScre
 
     override public func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        NGWeatherView.leave(self)
         self.pageView?.setGiftOrbitsVisible(false)
     }
 
@@ -1086,6 +1088,7 @@ public final class ProfileScreen: ViewControllerComponentContainer, PeerInfoScre
 
     override public func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        NGWeatherView.enter(.profile, owner: self)
         self.refreshPersonalChannelsIfNeeded()
         // The chat-title expansion's intro waits for the page's return (`ProfileOrbitIntro.landsOnReturn`).
         if !(self.orbitIntro.landsOnReturn && self.pageView?.isLentToExpansion == true) {

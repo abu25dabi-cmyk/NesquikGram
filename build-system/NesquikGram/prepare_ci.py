@@ -22,10 +22,38 @@ def adapt_reserved_regions(root):
         path.write_text(updated)
 
 
+def intel_tools(root):
+    # These are host executables. Keep the upstream release versions and
+    # arm64 device target, use the x86_64 assets with GitHub release digests.
+    module = root / "MODULE.bazel"
+    text = module.read_text()
+    for old, new, count in [
+        ("lean-4.34.1-darwin_aarch64", "lean-4.34.1-darwin", 2),
+        ("65f22a4f047738ec742667b3247e836a86ebf06eabc12655c3dee00637e37866",
+         "c2fee70250444e46c1106a27bddfef948d1e563eef431eaac05bb946b2f73d3a", 1),
+        ("wasi-sdk-33.0-arm64-macos", "wasi-sdk-33.0-x86_64-macos", 2),
+        ("85c997a2665ead91673b5bb88b7d0df3fc8900df3bfa244f720d478187bbdc78",
+         "18f3f201ba9734e6a4455b0b6410690395a55e9ffa9f6f5066f66083a94b93b3", 1),
+    ]:
+        if text.count(old) != count:
+            raise RuntimeError(f"Unexpected toolchain declaration: {old}")
+        text = text.replace(old, new)
+    module.write_text(text)
+
+
 def prepare(root):
     if os.environ.get("GITHUB_ACTIONS") != "true" or platform.system() != "Darwin":
         raise RuntimeError("Only supported in the ephemeral macOS checkout")
     sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-version"], text=True).strip()
+    if platform.machine() == "x86_64":
+        intel_tools(root)
+    if os.getenv("MODE") == "ipa" and subprocess.run(["xcrun", "metal", "-v"]).returncode:
+        for attempt in range(3):
+            subprocess.run(["xcodebuild", "-downloadComponent", "MetalToolchain"], timeout=480)
+            if subprocess.run(["xcrun", "metal", "-v"]).returncode == 0:
+                break
+        else:
+            raise RuntimeError("The Xcode Metal component is unavailable")
     options = ["build --keep_going"]
     if tuple(map(int, sdk.split(".")[:2])) < (27, 1):
         adapt_reserved_regions(root)

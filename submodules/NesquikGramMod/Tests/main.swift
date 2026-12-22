@@ -49,6 +49,13 @@ check(!wallet.addGram(.max) && !wallet.addGram(-2))
 check(wallet.addGram(4) && wallet.gram == 14)
 check(wallet.preview(peer: 90, micro: 14, recipient: "Контакт")?.remaining == 0)
 check(wallet.receipts.first?.recipient == "Контакт")
+let created = wallet.receipts[0].timestamp
+check(wallet.chatPreview(peer: 90, now: created) == wallet.receipts[0])
+check(wallet.chatPreview(peer: 91, now: created) == nil)
+check(wallet.chatPreview(peer: 90, now: created.addingTimeInterval(-1)) == nil)
+check(wallet.chatPreview(peer: 90, now: created.addingTimeInterval(1800)) == nil)
+wallet.gram = nil
+check(wallet.chatPreview(peer: 90, now: created) == nil)
 check(store.account == nil)
 store.activate(a)
 check(store.account == a)
