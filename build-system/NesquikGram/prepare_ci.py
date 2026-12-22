@@ -22,6 +22,38 @@ def adapt_reserved_regions(root):
         path.write_text(updated)
 
 
+def adapt_older_sdk(root):
+    # iOS 27 introduced the phone-number SIM plan API. The older SDK cannot
+    # type-check the implementation; retain an explicit unavailable diagnostic.
+    sim_plan = root / "submodules/DebugSettingsUI/Sources/SimPlanStatusCheck.swift"
+    text = sim_plan.read_text()
+    if "CTCellularPlanStatusAuthorization" not in text or "func presentSimPlanStatusCheck(context:" not in text:
+        raise RuntimeError("Unexpected SIM plan diagnostic source")
+    sim_plan.write_text("""import Foundation
+import UIKit
+import Display
+import ComponentFlow
+import AccountContext
+import AlertComponent
+
+func presentSimPlanStatusCheck(context: AccountContext, present: @escaping (ViewController) -> Void) {
+    present(AlertScreen(context: context, content: [
+        AnyComponentWithIdentity(id: "title", component: AnyComponent(AlertTitleComponent(title: "SIM Plan Check"))),
+        AnyComponentWithIdentity(id: "text", component: AnyComponent(AlertTextComponent(content: .plain("SIM Plan Check is unavailable in this build's iOS SDK."))))
+    ], actions: [.init(title: "OK", type: .default)]))
+}
+""")
+
+    # Swift 6.3.3 crashed in CopyPropagation in this initializer under Xcode
+    # 26.6 (CI run 18). Disable optimization only for the affected function.
+    share = root / "submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreen.swift"
+    text = share.read_text()
+    marker = "    public init(context: AccountContext, subject: Subject, externalShare: Bool = true,"
+    if text.count(marker) != 1:
+        raise RuntimeError("Unexpected ShareScreen initializer")
+    share.write_text(text.replace(marker, "    @_optimize(none)\n" + marker, 1))
+
+
 def intel_tools(root):
     # These are host executables. Keep the upstream release versions and
     # arm64 device target, use the x86_64 assets with GitHub release digests.
@@ -57,6 +89,8 @@ def prepare(root):
     options = ["build --keep_going"]
     if tuple(map(int, sdk.split(".")[:2])) < (27, 1):
         adapt_reserved_regions(root)
+    if tuple(map(int, sdk.split(".")[:2])) < (27, 0):
+        adapt_older_sdk(root)
     if os.getenv("NG_DISK_CACHE"):
         # Distinct from --repository_cache. This stores only the outputs of
         # Bazel actions, keyed by their complete commands and input digests.

@@ -6,6 +6,7 @@ import TelegramPresentationData
 import PremiumDiamondComponent
 import WalletSendKeyboardComponent
 import NesquikGramMod
+import NesquikGramContacts
 
 // Use the original interactive diamond and keypad. In particular, do not hand
 // local values to WalletSendScreen, even temporarily.
