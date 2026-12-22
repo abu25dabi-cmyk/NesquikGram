@@ -44,6 +44,16 @@ func presentSimPlanStatusCheck(context: AccountContext, present: @escaping (View
 }
 """)
 
+    # The iOS 26 SDK does not have ScreenCaptureKit. Swift already uses
+    # canImport(ScreenCaptureKit) and compiles the older fallback; remove
+    # only the unconditional device linker entry on SDKs without it.
+    calls_build = root / "submodules/TelegramCallsUI/BUILD"
+    text = calls_build.read_text()
+    marker = '"-Wl,-weak_framework,ScreenCaptureKit"'
+    if text.count(marker) != 1:
+        raise RuntimeError("Unexpected ScreenCaptureKit link flags")
+    calls_build.write_text(text.replace(marker, "", 1))
+
     # Swift 6.3.3 crashed in CopyPropagation in this initializer under Xcode
     # 26.6 (CI run 18). Disable optimization only for the affected function.
     share = root / "submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreen.swift"
